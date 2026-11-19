@@ -1,0 +1,645 @@
+#!/usr/bin/env python3
+import re
+import time
+from pathlib import Path
+from textual import events
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.message import Message
+from textual.widgets import Header, Footer, Static, DirectoryTree, RichLog, Label, TextArea
+from rich.text import Text
+from rich.markdown import Markdown
+import solynet as core
+from key_modal import KeyManagerModal
+
+
+def trunc(s: str, n: int = 22) -> str:
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+class LiveStreamWriter:
+    def __init__(self, app: "SolyNetGothicTUI"):
+        self.app = app
+        self._buf = ""
+
+    def write(self, data: str) -> int:
+        self._buf += data
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            if line.strip():
+                self.app.call_from_thread(self.app._stream_ansi_line, line)
+        return len(data)
+
+    def flush(self) -> None:
+        if self._buf.strip():
+            rem, self._buf = self._buf, ""
+            self.app.call_from_thread(self.app._stream_ansi_line, rem)
+
+
+class GothicTree(DirectoryTree):
+    def filter_paths(self, paths):
+        skip = {".git", "__pycache__", ".venv", ".solynet_memory.lock", ".solynet_memory.json", ".gitignore", ".solynet_snapshots"}
+        return [p for p in paths if p.name not in skip]
+
+
+class PromptArea(TextArea):
+    class Submitted(Message):
+        def __init__(self, text: str) -> None:
+            super().__init__()
+            self.text = text
+
+    def on_mount(self) -> None:
+        self.soft_wrap = True
+        self.show_line_numbers = False
+
+    async def _on_key(self, event: events.Key) -> None:
+        if event.key == "enter":
+            event.prevent_default()
+            event.stop()
+            val = self.text.strip()
+            self.text = ""
+            self.styles.height = 3
+            if val:
+                self.post_message(self.Submitted(val))
+            return
+        if event.key in ("shift+enter", "ctrl+j"):
+            event.prevent_default()
+            event.stop()
+            self.insert("\n")
+            return
+        await super()._on_key(event)
+
+
+class SolyNetGothicTUI(App):
+    TITLE = "⛧ solynet"
+    SUB_TITLE = "obsidian workspace"
+    CSS = """
+    Screen { background: #050507; color: #e4e4e7; }
+    Header { background: #08080c; color: #d4af37; border-bottom: double #3f0d1b; }
+    Footer { background: #08080c; color: #71717a; border-top: solid #3f0d1b; }
+    #workspace { height: 1fr; background: #050507; }
+    #left-sidebar { width: 28; background: #07070b; border-right: double #3f0d1b; padding: 1; }
+    #left-sidebar.hidden { display: none; }
+    #right-sidebar { width: 26; background: #07070b; border-left: double #3f0d1b; padding: 1; }
+    #right-sidebar.hidden { display: none; }
+    .sec-violet { color: #c9a84c; text-style: bold; padding-bottom: 1; }
+    .sec-cyan   { color: #c9a84c; text-style: bold; padding-bottom: 1; }
+    .sec-amber  { color: #c9a84c; text-style: bold; padding-bottom: 1; }
+    .sec-rose   { color: #e11d48; text-style: bold; padding-bottom: 1; }
+    #plan-box { height: auto; margin-bottom: 1; padding-bottom: 1; border-bottom: solid #2a0a14; color: #d4d4d8; }
+    GothicTree { background: #08080c; color: #cbd5e1; height: 1fr; }
+    #center-pane { width: 1fr; background: #050507; padding: 0 1; }
+    #topbar-info { height: auto; padding: 1 1; border-bottom: double #3f0d1b; color: #a1a1aa; }
+    #chat-stream { height: 1fr; background: #050507; color: #f4f4f5; padding: 1 2; scrollbar-color: #881337 #08080c; }
+    #input-dock { height: auto; background: #07070b; border-top: double #4c0519; padding: 0 1; }
+    #mode-bar { height: 1; color: #71717a; padding: 0 1; }
+    PromptArea { background: #050507; color: #f4f4f5; border: tall #3f0d1b; height: 3; }
+    PromptArea:focus { border: tall #9f1239; }
+    #input-dock.busy-a { border-top: heavy #f43f5e; background: #10080e; }
+    #input-dock.busy-b { border-top: heavy #a78bfa; background: #0c0812; }
+    PromptArea.busy-a { border: tall #f43f5e; }
+    PromptArea.busy-b { border: tall #a78bfa; }
+    """
+    BINDINGS = [
+        Binding("f3", "toggle_left", "Sidebar"),
+        Binding("f4", "toggle_right", "Session"),
+        Binding("ctrl+o", "cycle_mode", "Mode"),
+        Binding("ctrl+l", "clear_stream", "Clear"),
+        Binding("ctrl+d", "quit", "Quit"),
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self.state = core.SolyNetState()
+        try:
+            self.state.sync_live_catalog()
+        except Exception:
+            pass
+        self.modes = ["AUTO", "SEARCH", "PLAN", "CODER"]
+        self.busy_stage = ""
+        self.is_busy = False
+        self._busy_start = 0.0
+        self._spin_idx = 0
+        self._spin_frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        with Horizontal(id="workspace"):
+            with Vertical(id="left-sidebar"):
+                yield Label("☩ PLAN", classes="sec-violet")
+                yield Static(id="plan-box")
+                yield Label("⸸ FILES", classes="sec-cyan")
+                yield GothicTree(str(self.state.project_dir), id="file-tree")
+            with Vertical(id="center-pane"):
+                yield Static(id="topbar-info")
+                yield RichLog(id="chat-stream", wrap=True, markup=True, highlight=True, auto_scroll=True)
+                with Vertical(id="input-dock"):
+                    yield Static(id="mode-bar")
+                    yield PromptArea(id="prompt-input")
+            with Vertical(id="right-sidebar"):
+                yield Label("⛧ SESSION", classes="sec-amber")
+                yield Static(id="status-box")
+                yield Label("\n▼ Engines", classes="sec-rose")
+                yield Static(id="models-box")
+        yield Footer()
+
+    def _tick_busy_dock(self) -> None:
+        try:
+            dock = self.query_one("#input-dock")
+            inp = self.query_one("#prompt-input", PromptArea)
+            bar = self.query_one("#mode-bar", Static)
+        except Exception:
+            return
+        if self.is_busy:
+            self._spin_idx = (self._spin_idx + 1) % len(self._spin_frames)
+            frame = self._spin_frames[self._spin_idx]
+            elapsed = max(0.0, time.monotonic() - self._busy_start)
+            phase_a = (self._spin_idx // 4) % 2 == 0
+            dock.set_class(phase_a, "busy-a")
+            dock.set_class(not phase_a, "busy-b")
+            inp.set_class(phase_a, "busy-a")
+            inp.set_class(not phase_a, "busy-b")
+            stage = core.rx_escape(self.busy_stage or "working...")
+            bar.update(f"[bold #f43f5e]{frame}[/] [bold #a78bfa]{self.state.mode}[/] [dim]·[/] [#e4e4e7]{stage}[/] [dim]·[/] [bold #38bdf8]{elapsed:.1f}s[/]")
+        else:
+            if dock.has_class("busy-a") or dock.has_class("busy-b"):
+                dock.remove_class("busy-a", "busy-b")
+                inp.remove_class("busy-a", "busy-b")
+                if hasattr(self, "refresh_panels"):
+                    self.refresh_panels()
+
+    def on_mount(self) -> None:
+        self.set_interval(0.12, self._tick_busy_dock)
+        try:
+            stream = self.query_one("#chat-stream", RichLog)
+            stream.write(
+                "[#4c0519]╔══════════════[/] [bold #c9a84c]⛧ SOLYNET ⛧[/] [#4c0519]══════════════╗[/]\n"
+                "[#4c0519]║[/]   [#a1a1aa]obsidian terminal · 5-provider engine[/]   [#4c0519]║[/]\n"
+                "[#4c0519]╚═════════════════════════════════════════╝[/]\n"
+            )
+        except Exception:
+            pass
+        self.refresh_panels()
+        self.query_one("#file-tree", GothicTree).root.expand()
+        self.query_one("#chat-stream", RichLog).write(
+            "[#f43f5e]⛧[/] [bold #f4f4f5]SolyNet ready.[/] [#71717a]Enter to send · Ctrl+J for newline · /help for commands.[/]"
+        )
+        self.set_interval(0.2, self._tick_spinner)
+        self.query_one("#prompt-input", PromptArea).focus()
+
+    def _tick_spinner(self) -> None:
+        if self.is_busy:
+            self._spin_idx = (self._spin_idx + 1) % len(self._spin_frames)
+            self._update_topbar()
+
+    def _update_topbar(self) -> None:
+        m = self.state.mode
+        ws = self.state.project_name if self.state.project_name != "default_project" else "global"
+        mc = {"AUTO": "#a78bfa", "SEARCH": "#38bdf8", "PLAN": "#fbbf24", "CODER": "#34d399"}.get(m, "#f43f5e")
+        el = int(time.monotonic() - self._busy_start) if self.is_busy else 0
+        t_str = f"{el // 60:02d}:{el % 60:02d}"
+        pill = f"  [#fbbf24]{self._spin_frames[self._spin_idx]} {self.busy_stage} [#e4e4e7]{t_str}[/][/]" if self.is_busy else "  [#34d399]● ready[/]"
+        self.query_one("#topbar-info", Static).update(
+            f"[bold #f43f5e]⛧[/] [bold #f4f4f5]solynet[/] [#3f3f46]//[/] [bold {mc}]{m.lower()}[/]   [#38bdf8]~/{ws}[/]{pill}"
+        )
+
+    def refresh_panels(self) -> None:
+        m = self.state.mode
+        p1 = "[#34d399]✓[/]" if m in ("PLAN", "CODER") else ("[#fbbf24]→[/]" if m == "SEARCH" else "[#a78bfa]✦[/]")
+        p2 = "[#34d399]✓[/]" if m == "CODER" else ("[#fbbf24]→[/]" if m == "PLAN" else "[#a78bfa]✦[/]")
+        p3 = "[#fbbf24]→[/]" if m == "CODER" else ("[#a78bfa]✦[/]" if m == "AUTO" else "[#52525b]·[/]")
+        self.query_one("#plan-box", Static).update(f"{p1} Web recon\n{p2} Architecture\n{p3} Code & verify")
+        turns = len(self.state.read_memory().get("threads", {}).get(self.state.chat_thread, []))
+        ws = self.state.project_name if self.state.project_name != "default_project" else "global"
+        mc = {"AUTO": "#a78bfa", "SEARCH": "#38bdf8", "PLAN": "#fbbf24", "CODER": "#34d399"}.get(m, "#f43f5e")
+        self._update_topbar()
+        self.query_one("#status-box", Static).update(
+            f"[#71717a]Mode   :[/] [bold {mc}]{m}[/]\n"
+            f"[#71717a]Vault  :[/] [#38bdf8]{trunc(ws, 14)}[/]\n"
+            f"[#71717a]Thread :[/] [#e4e4e7]#{trunc(self.state.chat_thread, 13)}[/]\n"
+            f"[#71717a]Turns  :[/] [#34d399]{turns}[/]\n"
+            f"[#71717a]RPM    :[/] [#fbbf24]{self.state.current_rpm()}/40[/]"
+        )
+        mp = trunc(core.MODELS["planner"]["candidates"][0].split("/")[-1])
+        ms = trunc(core.MODELS["search"]["candidates"][0].split("/")[-1])
+        mc_n = trunc(core.MODELS["coder"]["candidates"][0].split("/")[-1])
+        self.query_one("#models-box", Static).update(
+            f"[#a78bfa]Plan[/]\n[#cbd5e1]{mp}[/]\n\n[#38bdf8]Search[/]\n[#cbd5e1]{ms}[/]\n\n[#34d399]Coder[/]\n[#cbd5e1]{mc_n}[/]"
+        )
+        self.query_one("#mode-bar", Static).update(
+            f"[bold {mc}]⸸ {m}[/]  [#27272a]│[/]  [#38bdf8]/search[/] [#fbbf24]/plan[/] [#34d399]/coder[/] [#a78bfa]/auto[/] [#a1a1aa]/help[/]  [#27272a]│[/]  [#71717a]Enter send · Ctrl+J newline[/]"
+        )
+
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        ta = event.text_area
+        w = max(24, (ta.size.width or 70) - 4)
+        visual = sum(max(1, (len(l) // w) + 1) for l in (ta.text.split("\n") or [""]))
+        ta.styles.height = min(8, max(3, visual + 2))
+
+    def action_toggle_left(self) -> None:
+        self.query_one("#left-sidebar").toggle_class("hidden")
+
+    def action_toggle_right(self) -> None:
+        self.query_one("#right-sidebar").toggle_class("hidden")
+
+    def action_cycle_mode(self) -> None:
+        idx = self.modes.index(self.state.mode) if self.state.mode in self.modes else 0
+        self.state.mode = self.modes[(idx + 1) % len(self.modes)]
+        self.state.save_config()
+        self.refresh_panels()
+
+    def action_clear_stream(self) -> None:
+        self.query_one("#chat-stream", RichLog).clear()
+
+    def on_directory_tree_file_selected(self, event: DirectoryTree.FileSelected) -> None:
+        stream = self.query_one("#chat-stream", RichLog)
+        try:
+            content = event.path.read_text(encoding="utf-8", errors="replace")[:4000]
+            stream.write(f"\n[bold #38bdf8]▸ {event.path.name}[/]")
+            stream.write(Markdown(f"```{event.path.suffix.lstrip('.') or 'text'}\n{content}\n```"))
+        except Exception as exc:
+            stream.write(f"[bold #f43f5e]┃ Error:[/] {exc}")
+
+    def on_prompt_area_submitted(self, event: PromptArea.Submitted) -> None:
+        text = event.text
+        stream = self.query_one("#chat-stream", RichLog)
+        cmd = text.lower().strip()
+
+        if cmd in ("/exit", "/quit"):
+            self.exit()
+            return
+        if cmd in ("/auto", "/search", "/plan", "/coder"):
+            self.state.mode = cmd[1:].upper()
+            self.state.save_config()
+            self.refresh_panels()
+            stream.write(f"[#a78bfa]⛧ Mode set to {self.state.mode}[/]")
+            return
+        if cmd == "/clear":
+            self.state.update_memory_atomic(lambda m: m.get("threads", {}).__setitem__(self.state.chat_thread, []))
+            stream.clear()
+            self.refresh_panels()
+            stream.write("[#34d399]✓ Cleared log and wiped current thread memory.[/]")
+            return
+        if cmd == "/key":
+            def _after_keys(res: str) -> None:
+                if res:
+                    stream.write(f"[#34d399]✓ API keys saved. Active providers:[/] [#38bdf8]{res}[/]")
+                self.query_one("#prompt-input", PromptArea).focus()
+            self.push_screen(KeyManagerModal(self.state), _after_keys)
+            return
+        if cmd == "/models":
+            md = "### Active Model Chains\n" + "\n".join(
+                f"* **{r.upper()}**: `{'` → `'.join(c['candidates'])}`" for r, c in core.MODELS.items()
+            )
+            stream.write(Markdown(md))
+            return
+        if cmd == "/files":
+            stream.write(f"[bold #38bdf8]▸ Workspace Files ({self.state.project_name})[/]")
+            stream.write(core.rx_escape(self.state.get_file_tree_summary()))
+            return
+        if cmd == "/notes":
+            notes = self.state.read_memory().get("research_notes", [])
+            if not notes:
+                stream.write("[#71717a]No saved research notes yet.[/]")
+            else:
+                for i, n in enumerate(notes[-5:], 1):
+                    stream.write(f"\n[bold #a78bfa]Note #{i}:[/] {core.rx_escape(n.get('query', ''))}")
+                    stream.write(Markdown(n.get("synthesis", "")[:1500]))
+            return
+        if cmd == "/undo":
+            if hasattr(self.state, "restore_snapshot") and self.state.restore_snapshot():
+                stream.write("[#34d399]✓ Restored workspace from last snapshot.[/]")
+                tree = self.query_one("#file-tree", GothicTree)
+                tree.reload()
+                tree.root.expand()
+            else:
+                stream.write("[#fbbf24]No snapshot available to restore.[/]")
+            return
+        if cmd == "/chats":
+            mem = self.state.read_memory()
+            threads = mem.get("threads", {})
+            lines = [f"### ⛧ Chat Threads ({self.state.project_name})"]
+            for k, v in threads.items():
+                mark = "▸ **" + k + "** (active)" if k == self.state.chat_thread else f"· `{k}`"
+                lines.append(f"* {mark} — {len(v)} turns")
+            lines.append("\n*Use `/chat <name>` to resume or create a thread.*")
+            stream.write(Markdown("\n".join(lines)))
+            return
+        if cmd == "/chat":
+            parts = text.split(maxsplit=1)
+            if len(parts) < 2 or not parts[1].strip():
+                stream.write("[#fbbf24]Usage: /chat <thread_name>  (run /chats to list)[/]")
+                return
+            name = parts[1].strip()
+            if self.state.switch_chat_thread(name):
+                stream.clear()
+                self.refresh_panels()
+                hist = self.state.read_memory().get("threads", {}).get(self.state.chat_thread, [])
+                stream.write(f"[#34d399]✓ Switched to chat thread:[/] [bold #38bdf8]{core.rx_escape(self.state.chat_thread)}[/] ({len(hist)} turns)")
+                for h in hist[-10:]:
+                    stream.write(f"\n[bold #f43f5e]┃[/] [bold #ffffff]{core.rx_escape(h.get('user', ''))}[/]")
+                    if h.get("result"):
+                        stream.write(Markdown(h.get("result", "")))
+            return
+        if cmd == "/history":
+            hist = self.state.read_memory().get("threads", {}).get(self.state.chat_thread, [])
+            if not hist:
+                stream.write("[#71717a]No messages in this thread yet.[/]")
+            else:
+                stream.write(f"[bold #a78bfa]▸ History ({self.state.chat_thread} — last {min(len(hist), 15)} of {len(hist)} turns)[/]")
+                for h in hist[-15:]:
+                    stream.write(f"\n[bold #f43f5e]┃[/] [bold #ffffff]{core.rx_escape(h.get('user', ''))}[/]")
+                    if h.get("result"):
+                        stream.write(Markdown(h.get("result", "")))
+            return
+        if cmd == "/projects":
+            projs = [d.name for d in sorted(core.WORKSPACE_ROOT.iterdir()) if d.is_dir()]
+            lines = ["### ⛧ Workspaces"] + [
+                f"* {'▸ **' + n + '** (active)' if n == self.state.project_name else '· `' + n + '`'}"
+                for n in projs
+            ]
+            lines.append("\n*Use `/project <name>` to switch workspaces.*")
+            stream.write(Markdown("\n".join(lines)))
+            return
+        if cmd == "/project":
+            parts = text.split(maxsplit=1)
+            if len(parts) < 2 or not parts[1].strip():
+                stream.write("[#fbbf24]Usage: /project <name>  (run /projects to list)[/]")
+                return
+            if self.state.switch_project(parts[1].strip()):
+                stream.clear()
+                self.refresh_panels()
+                try:
+                    tree = self.query_one("#file-tree", GothicTree)
+                    if hasattr(self.state, "project_dir"):
+                        tree.path = self.state.project_dir
+                    tree.reload()
+                    tree.root.expand()
+                except Exception:
+                    pass
+                stream.write(f"[#34d399]✓ Switched to workspace:[/] [bold #38bdf8]{core.rx_escape(self.state.project_name)}[/]")
+            return
+        if text.startswith("!") and len(text.strip()) > 1:
+            import subprocess
+            shell_cmd = text.strip()[1:].strip()
+            cwd = getattr(self.state, "project_dir", core.WORKSPACE_ROOT / self.state.project_name)
+            stream.write(f"[bold #38bdf8]$ {core.rx_escape(shell_cmd)}[/]")
+            try:
+                proc = subprocess.run(shell_cmd, shell=True, cwd=str(cwd), capture_output=True, text=True, timeout=60)
+                out = (proc.stdout or "") + (proc.stderr or "")
+                stream.write(core.rx_escape(out.strip()[:4000]) if out.strip() else f"[#71717a](exit {proc.returncode}, no output)[/]")
+            except Exception as e:
+                stream.write(f"[bold #f43f5e]Shell error: {core.rx_escape(str(e))}[/]")
+            return
+        if cmd == "/cat":
+            parts = text.split(maxsplit=1)
+            if len(parts) < 2 or not parts[1].strip():
+                stream.write("[#fbbf24]Usage: /cat <relative_file_path>[/]")
+                return
+            cwd = Path(getattr(self.state, "project_dir", core.WORKSPACE_ROOT / self.state.project_name)).resolve()
+            fp = (cwd / parts[1].strip()).resolve()
+            if not fp.exists() or not fp.is_file() or not str(fp).startswith(str(cwd)):
+                stream.write(f"[bold #f43f5e]File not found in workspace: {core.rx_escape(parts[1].strip())}[/]")
+                return
+            ext = fp.suffix.lstrip(".") or "text"
+            content = fp.read_text(encoding="utf-8", errors="replace")[:8000]
+            stream.write(Markdown(f"### `{fp.name}`\n```{ext}\n{content}\n```"))
+            return
+        if cmd in ("/lock", "/unlock"):
+            self.state.sandbox_locked = (cmd == "/lock")
+            self.refresh_panels()
+            stream.write(f"[#34d399]✓ Sandbox {'LOCKED (read-only)' if self.state.sandbox_locked else 'UNLOCKED (write/exec enabled)'}.[/]")
+            return
+        if cmd == "/swap":
+            parts = text.split(maxsplit=2)
+            if len(parts) < 3 or parts[1].lower() not in core.MODELS:
+                stream.write("[#fbbf24]Usage: /swap <planner|search|coder> <provider::model_id>[/]")
+                return
+            role, mid = parts[1].lower(), parts[2].strip()
+            cands = core.MODELS[role]["candidates"]
+            if mid in cands:
+                cands.remove(mid)
+            cands.insert(0, mid)
+            stream.write(f"[#34d399]✓ {role.upper()} primary model set to:[/] [bold #38bdf8]{core.rx_escape(mid)}[/]")
+            return
+        if cmd == "/delchat":
+            parts = text.split(maxsplit=1)
+            if len(parts) < 2 or not parts[1].strip():
+                stream.write("[#fbbf24]Usage: /delchat <thread_name>[/]")
+                return
+            target = parts[1].strip()
+            if target == self.state.chat_thread:
+                stream.write("[#fbbf24]Cannot delete the active thread. Switch with /chat <other> first.[/]")
+                return
+            mem = self.state.read_memory()
+            if target not in mem.get("threads", {}):
+                stream.write(f"[#fbbf24]Thread not found: {core.rx_escape(target)}[/]")
+                return
+            self.state.update_memory_atomic(lambda m: m.get("threads", {}).pop(target, None))
+            stream.write(f"[#34d399]✓ Deleted chat thread:[/] {core.rx_escape(target)}")
+            return
+        if cmd == "/delproject":
+            import shutil
+            parts = text.split(maxsplit=1)
+            if len(parts) < 2 or not parts[1].strip():
+                stream.write("[#fbbf24]Usage: /delproject <workspace_name>[/]")
+                return
+            target = parts[1].strip()
+            td = (core.WORKSPACE_ROOT / target).resolve()
+            if target == self.state.project_name:
+                stream.write("[#fbbf24]Cannot delete the active workspace. Switch with /project <other> first.[/]")
+                return
+            if td.exists() and td.parent == core.WORKSPACE_ROOT.resolve():
+                shutil.rmtree(td)
+                stream.write(f"[#34d399]✓ Deleted workspace:[/] {core.rx_escape(target)}")
+            else:
+                stream.write(f"[#fbbf24]Workspace not found: {core.rx_escape(target)}[/]")
+            return
+        if cmd == "/export":
+            import shutil
+            parts = text.split(maxsplit=1)
+            if len(parts) < 2 or not parts[1].strip():
+                stream.write("[#fbbf24]Usage: /export <destination_dir>[/]")
+                return
+            src = Path(getattr(self.state, "project_dir", core.WORKSPACE_ROOT / self.state.project_name)).resolve()
+            dst = Path(parts[1].strip()).expanduser().resolve()
+            try:
+                shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".venv", "__pycache__", ".git", ".solynet*", "*.pyc"))
+                stream.write(f"[#34d399]✓ Exported clean project to:[/] [bold #38bdf8]{core.rx_escape(str(dst))}[/]")
+            except Exception as e:
+                stream.write(f"[bold #f43f5e]Export failed: {core.rx_escape(str(e))}[/]")
+            return
+        if cmd == "/ghauth":
+            parts = text.split(maxsplit=1)
+            if len(parts) < 2 or not parts[1].strip():
+                stream.write("[#fbbf24]Usage: /ghauth <github_personal_access_token>[/]")
+                return
+            self.state.config["github_token"] = parts[1].strip()
+            self.state.save_config()
+            stream.write("[#34d399]✓ Saved GitHub token to SolyNet config.[/]")
+            return
+        if cmd == "/github":
+            import subprocess
+            cwd = Path(getattr(self.state, "project_dir", core.WORKSPACE_ROOT / self.state.project_name)).resolve()
+            args = text.split()[1:]
+            if hasattr(core, "handle_github_push"):
+                try:
+                    core.handle_github_push(self.state, args)
+                    stream.write("[#34d399]✓ GitHub push completed.[/]")
+                except Exception as e:
+                    stream.write(f"[bold #f43f5e]GitHub error: {core.rx_escape(str(e))}[/]")
+            else:
+                vis = "--private" if "private" in args else "--public"
+                try:
+                    subprocess.run("git init && git add -A && git commit -m 'SolyNet sync' || true", shell=True, cwd=str(cwd), check=False, capture_output=True)
+                    r = subprocess.run(f"gh repo create {self.state.project_name} {vis} --source=. --remote=origin --push", shell=True, cwd=str(cwd), capture_output=True, text=True, timeout=45)
+                    out = (r.stdout or "") + (r.stderr or "")
+                    stream.write(core.rx_escape(out.strip()[:2000]) or "[#34d399]✓ GitHub sync finished.[/]")
+                except Exception as e:
+                    stream.write(f"[bold #f43f5e]GitHub push failed (ensure gh CLI is installed): {core.rx_escape(str(e))}[/]")
+            return
+        if cmd == "/copy":
+            import subprocess
+            hist = self.state.read_memory().get("threads", {}).get(self.state.chat_thread, [])
+            last = next((h.get("result", "") for h in reversed(hist) if h.get("result")), "")
+            if not last:
+                stream.write("[#fbbf24]No reply in current thread to copy.[/]")
+                return
+            try:
+                self.copy_to_clipboard(last)
+            except Exception:
+                pass
+            for clip_cmd in (["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"], ["wl-copy"]):
+                try:
+                    subprocess.run(clip_cmd, input=last, text=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    break
+                except Exception:
+                    continue
+            stream.write(f"[#34d399]✓ Copied last reply ({len(last)} chars) to clipboard.[/]")
+            return
+        if cmd == "/ping":
+            tests = [
+                ("groq", "qwen/qwen3.8-27b"),
+                ("gemini", "gemini-3-flash-preview"),
+                ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
+                ("cohere", "command-a-03-2025"),
+                ("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+            ]
+            stream.write("[bold #38bdf8]▸ Pinging all 5 providers...[/]")
+            for prov, mid in tests:
+                key, url = core.get_provider_creds(self.state, prov)
+                if not key or not url:
+                    stream.write(f"  [#71717a]– {prov:<11} skipped (no key)[/]")
+                    continue
+                t0 = time.monotonic()
+                try:
+                    r = core.requests.post(
+                        url, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                        json={"model": mid, "messages": [{"role": "user", "content": "OK"}], "max_tokens": 8},
+                        timeout=12,
+                    )
+                    ms = int((time.monotonic() - t0) * 1000)
+                    color = "#34d399" if r.status_code == 200 else "#f43f5e"
+                    stream.write(f"  [{color}]{'✓' if r.status_code == 200 else '✗'} {prov:<11} HTTP {r.status_code} ({ms}ms)[/]")
+                except Exception as e:
+                    stream.write(f"  [#f43f5e]✗ {prov:<11} {core.rx_escape(type(e).__name__)}[/]")
+            return
+        if cmd == "/help":
+            stream.write(Markdown(
+                "### ⛧ SolyNet Commands & Shortcuts\n"
+                "* `/auto` · `/search` · `/plan` · `/coder` — Switch mode (or `Ctrl+O`)\n"
+                "* `/chats` · `/chat <name>` · `/history` — List, resume, or view past chats\n"
+                "* `/projects` · `/project <name>` — List or switch workspaces\n"
+                "* `!<cmd>` · `/cat <file>` · `/copy` · `/ping` — Shell, file viewer, clipboard & health check\n"
+                "* `/swap <role> <model>` · `/lock` · `/unlock` · `/export <dir>`\n"
+                "* `/delchat <name>` · `/delproject <name>` · `/ghauth` · `/github`\n"
+                "* `!<cmd>` · `/cat <file>` · `/copy` · `/ping` — Shell, file viewer, clipboard & health check\n"
+                "* `/swap <role> <model>` · `/lock` · `/unlock` · `/export <dir>`\n"
+                "* `/delchat <name>` · `/delproject <name>` · `/ghauth` · `/github`\n"
+                "* `/clear` · `/files` · `/notes` · `/models` · `/undo` · `/exit`\n"
+                "* **Keys:** `Enter` send · `Ctrl+J` newline · `F3`/`F4` sidebars · `Ctrl+L` clear · `Ctrl+D` quit"
+            ))
+            return
+        if self.is_busy:
+            stream.write("[#fbbf24]⟳ Wait for the current task to finish.[/]")
+            return
+
+        stream.write(f"\n[bold #f43f5e]┃[/] [bold #ffffff]{core.rx_escape(text)}[/]")
+        self.is_busy = True
+        self._busy_start = time.monotonic()
+        self.busy_stage = "routing agents..."
+        self.refresh_panels()
+        pane_w = max(64, (stream.size.width or 100) - 6)
+        self.run_worker(lambda: self._execute_query(text, pane_w), thread=True)
+
+    def _snapshot_files(self) -> dict[str, float]:
+        snap = {}
+        try:
+            for f in self.state.project_dir.rglob("*"):
+                if f.is_file() and ".git" not in f.parts and "__pycache__" not in f.parts and not f.name.startswith(".solynet"):
+                    snap[f.relative_to(self.state.project_dir).as_posix()] = f.stat().st_mtime
+        except Exception:
+            pass
+        return snap
+
+    def _stream_ansi_line(self, ansi_line: str) -> None:
+        stream = self.query_one("#chat-stream", RichLog)
+        plain = Text.from_ansi(ansi_line).plain
+        if "Executing on NVIDIA NIM" in plain:
+            return
+        if "<tool_call>" in plain or "</tool_call>" in plain:
+            ansi_line = re.sub(r"</?tool_call>", "", ansi_line)
+        if "[RECON]" in plain:
+            self.busy_stage = "recon · searching web..."
+            self._update_topbar()
+        elif "[ARCHITECT]" in plain or "PLANNER" in plain:
+            self.busy_stage = "architect · planning..."
+            self._update_topbar()
+        elif any(k in plain for k in ("[ENGINEER]", "CODER", "Wrote ", "python3 ")):
+            self.busy_stage = "engineer · writing & testing..."
+            self._update_topbar()
+        stream.write(Text.from_ansi(ansi_line))
+
+    def _execute_query(self, query: str, pane_w: int) -> None:
+        before = self._snapshot_files()
+        writer = LiveStreamWriter(self)
+        live_console = core.Console(file=writer, force_terminal=True, color_system="truecolor", width=pane_w)
+        orig = core.console
+        core.console = live_console
+        err_msg = ""
+        try:
+            core.run_autonomous_relay(self.state, query)
+        except Exception as exc:
+            err_msg = f"{type(exc).__name__}: {exc}"
+        finally:
+            writer.flush()
+            core.console = orig
+        after = self._snapshot_files()
+        changed = [k for k, mt in after.items() if k not in before or before[k] != mt]
+        self.call_from_thread(self._finish_query, changed, err_msg)
+
+    def _finish_query(self, changed_files: list[str], err_msg: str) -> None:
+        stream = self.query_one("#chat-stream", RichLog)
+        self.is_busy = False
+        self.busy_stage = ""
+        if err_msg:
+            stream.write(f"\n[bold #f43f5e]✗ Error:[/] [#fca5a5]{core.rx_escape(err_msg)}[/]")
+        if changed_files:
+            stream.write("\n[bold #34d399]✦ Files Created / Modified:[/]")
+            for rel in changed_files:
+                fpath = self.state.project_dir / rel
+                try:
+                    code_txt = fpath.read_text(encoding="utf-8", errors="replace")[:3500]
+                    stream.write(f"  [#38bdf8]▸ {rel}[/] [#71717a]({len(code_txt.splitlines())} lines)[/]")
+                    stream.write(Markdown(f"```{fpath.suffix.lstrip('.') or 'text'}\n{code_txt}\n```"))
+                except Exception:
+                    stream.write(f"  [#38bdf8]▸ {rel}[/]")
+        tree = self.query_one("#file-tree", GothicTree)
+        tree.reload()
+        tree.root.expand()
+        self.refresh_panels()
+
+
+if __name__ == "__main__":
+    SolyNetGothicTUI().run()

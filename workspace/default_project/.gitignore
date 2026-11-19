@@ -1,0 +1,12 @@
+.solynet_*
+.solynet_memory.json
+.solynet_memory.*
+.solynet_archive.jsonl
+.solynet_snapshots/
+.tmp_*
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+.env
