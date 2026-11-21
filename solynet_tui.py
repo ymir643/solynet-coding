@@ -518,6 +518,22 @@ class SolyNetGothicTUI(App):
                     continue
             stream.write(f"[#34d399]✓ Copied last reply ({len(last)} chars) to clipboard.[/]")
             return
+        if cmd == "/effort":
+            lvl = (arg or "").strip().lower()
+            cur = getattr(self.state, "effort", "medium")
+            if lvl not in ("low", "medium", "high"):
+                stream.write(f"[bold #c9a84c]Current effort:[/] [bold #f43f5e]{cur.upper()}[/]  [dim](usage: /effort low | medium | high)[/]")
+                return
+            self.state.effort = lvl
+            desc = {
+                "low": "fast single-pass, minimal thinking",
+                "medium": "balanced default thinking",
+                "high": "max thinking budget + hidden self-verification pass",
+            }[lvl]
+            stream.write(f"[#34d399]✓ Effort set to[/] [bold #f43f5e]{lvl.upper()}[/] [dim]— {desc}[/]")
+            if hasattr(self, "refresh_panels"):
+                self.refresh_panels()
+            return
         if cmd == "/ping":
             tests = [
                 ("groq", "qwen/qwen3.8-27b"),

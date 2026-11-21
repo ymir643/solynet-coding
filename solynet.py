@@ -576,7 +576,7 @@ def strip_think_tags(text: str) -> str:
         cleaned = (cleaned[:idx] + cleaned[idx + m.start():]) if m else cleaned[:idx]
     return cleaned.strip()
 
-def call_nvidia_nim(state: SolyNetState, role: str, system_prompt: str, user_prompt: str, temp: float = 0.2, return_meta: bool = False):
+def call_nvidia_nim(state: SolyNetState, role: str, system_prompt: str, user_prompt: str, temp: float = 0.2, return_meta: bool = False, _skip_verify: bool = False):
     role_cfg = MODELS[role]
     sys_clean, usr_clean = sanitize_utf8(system_prompt), sanitize_utf8(user_prompt)
 
@@ -592,11 +592,14 @@ def call_nvidia_nim(state: SolyNetState, role: str, system_prompt: str, user_pro
         for retry_pass in range(2):
             state.enforce_rate_limit()
             badge = f"[{role_cfg['color']}][{role_cfg['name']} :: {provider.upper()} / {rx_escape(model_id)}][/]"
+            effort = getattr(state, "effort", "medium")
             payload = {"model": model_id, "messages": [{"role": "system", "content": sys_clean}, {"role": "user", "content": cur_usr}], "temperature": temp, "max_tokens": max_tok}
+            if provider in ("groq", "gemini", "nvidia") and retry_pass == 0:
+                payload["reasoning_effort"] = effort
             start_t = time.time()
             try:
                 with console.status(f"{badge} Executing on {provider.upper()}...", spinner="dots12"):
-                    resp = requests.post(endpoint_url, headers=headers, json=payload, timeout=(12, 95))
+                    resp = requests.post(endpoint_url, headers=headers, json=payload, timeout=(12, 160 if effort == "high" else 95))
                 state.last_latency_ms = int((time.time() - start_t) * 1000)
                 if resp.status_code == 200:
                     choices = resp.json().get("choices", [])
@@ -606,7 +609,18 @@ def call_nvidia_nim(state: SolyNetState, role: str, system_prompt: str, user_pro
                     if not content.strip():
                         break
                     cleaned_out = strip_think_tags(content) or content.strip()
-                    return (cleaned_out, fc.get("finish_reason", "stop")) if return_meta else cleaned_out
+                    fin_reason = fc.get("finish_reason", "stop")
+                    if effort == "high" and not _skip_verify and role not in ("ROUTER",) and len(cleaned_out) > 40:
+                        try:
+                            console.print("  [bold #a78bfa]└─ [HIGH EFFORT] Self-checking draft for bugs & edge cases...[/]")
+                            audit_sys = "You are a strict technical verifier. Audit the draft answer against the user's request. Fix any logic bugs, edge cases, factual errors, or omissions. Output ONLY the final corrected answer with no meta-commentary."
+                            audit_usr = f"ORIGINAL REQUEST:\n{usr_clean[:12000]}\n\nDRAFT ANSWER:\n{cleaned_out[:16000]}\n\nProvide the verified, final answer:"
+                            verified = call_nvidia_nim(state, role, audit_sys, audit_usr, temp=0.1, return_meta=False, _skip_verify=True)
+                            if verified and len(verified.strip()) > 20:
+                                cleaned_out = verified.strip()
+                        except Exception:
+                            pass
+                    return (cleaned_out, fin_reason) if return_meta else cleaned_out
                 elif resp.status_code in (401, 403):
                     console.print(f"  [bold bright_red]└─ [AUTH ERROR] {provider.upper()} key rejected (HTTP {resp.status_code}). Switching...[/]")
                     break
@@ -619,8 +633,10 @@ def call_nvidia_nim(state: SolyNetState, role: str, system_prompt: str, user_pro
                     time.sleep(wait_s); continue
                 elif resp.status_code in (502, 503, 504) and retry_pass == 0:
                     time.sleep(2.5); continue
-                elif resp.status_code == 400 and len(cur_usr) > 30000 and retry_pass == 0:
-                    cur_usr = cur_usr[:30000]; continue
+                elif resp.status_code == 400 and retry_pass == 0:
+                    if len(cur_usr) > 30000:
+                        cur_usr = cur_usr[:30000]
+                    continue
                 else:
                     console.print(f"  [bright_yellow]└─ [FALLBACK] {provider.upper()}/{rx_escape(model_id)} HTTP {resp.status_code}. Switching...[/]")
                     break
