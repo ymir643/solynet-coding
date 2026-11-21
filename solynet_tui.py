@@ -2,16 +2,17 @@
 import re
 import time
 from pathlib import Path
-from textual import events
+from textual import events, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.widgets import Header, Footer, Static, DirectoryTree, RichLog, Label, TextArea
+from textual.widgets import Header, Footer, Static, DirectoryTree, Label, TextArea, Markdown as MdWidget
 from rich.text import Text
 from rich.markdown import Markdown
 import solynet as core
 from key_modal import KeyManagerModal
+from router import SmartRouter
 
 
 def trunc(s: str, n: int = 22) -> str:
@@ -35,6 +36,26 @@ class LiveStreamWriter:
         if self._buf.strip():
             rem, self._buf = self._buf, ""
             self.app.call_from_thread(self.app._stream_ansi_line, rem)
+
+
+class ChatStream(VerticalScroll):
+    def write(self, item) -> None:
+        if isinstance(item, Markdown):
+            self.mount(MdWidget(item.markup, classes="chat-md"))
+        elif isinstance(item, str) and not item.strip():
+            return
+        else:
+            self.mount(Static(item, classes="chat-line"))
+        self.scroll_end(animate=False)
+
+    def clear(self) -> None:
+        self.remove_children()
+
+    async def start_md_stream(self):
+        md = MdWidget("", classes="chat-md")
+        await self.mount(md)
+        self.anchor()
+        return MdWidget.get_stream(md)
 
 
 class GothicTree(DirectoryTree):
@@ -95,6 +116,8 @@ class SolyNetGothicTUI(App):
     #input-dock { height: auto; background: #07070b; border-top: double #4c0519; padding: 0 1; }
     #mode-bar { height: 1; color: #71717a; padding: 0 1; }
     PromptArea { background: #050507; color: #f4f4f5; border: tall #3f0d1b; height: 3; }
+    .chat-line { margin: 0; padding: 0; }
+    .chat-md { margin: 0 0 1 0; padding: 0; background: transparent; }
     PromptArea:focus { border: tall #9f1239; }
     #input-dock.busy-a { border-top: heavy #f43f5e; background: #10080e; }
     #input-dock.busy-b { border-top: heavy #a78bfa; background: #0c0812; }
@@ -106,6 +129,7 @@ class SolyNetGothicTUI(App):
         Binding("f4", "toggle_right", "Session"),
         Binding("ctrl+o", "cycle_mode", "Mode"),
         Binding("ctrl+l", "clear_stream", "Clear"),
+        Binding("escape", "cancel_agent", "Cancel"),
         Binding("ctrl+d", "quit", "Quit"),
     ]
 
@@ -117,6 +141,7 @@ class SolyNetGothicTUI(App):
         except Exception:
             pass
         self.modes = ["AUTO", "SEARCH", "PLAN", "CODER"]
+        self.router = SmartRouter()
         self.busy_stage = ""
         self.is_busy = False
         self._busy_start = 0.0
@@ -133,7 +158,7 @@ class SolyNetGothicTUI(App):
                 yield GothicTree(str(self.state.project_dir), id="file-tree")
             with Vertical(id="center-pane"):
                 yield Static(id="topbar-info")
-                yield RichLog(id="chat-stream", wrap=True, markup=True, highlight=True, auto_scroll=True)
+                yield ChatStream(id="chat-stream")
                 with Vertical(id="input-dock"):
                     yield Static(id="mode-bar")
                     yield PromptArea(id="prompt-input")
@@ -172,7 +197,7 @@ class SolyNetGothicTUI(App):
     def on_mount(self) -> None:
         self.set_interval(0.12, self._tick_busy_dock)
         try:
-            stream = self.query_one("#chat-stream", RichLog)
+            stream = self.query_one("#chat-stream", ChatStream)
             stream.write(
                 "[#4c0519]╔══════════════[/] [bold #c9a84c]⛧ SOLYNET ⛧[/] [#4c0519]══════════════╗[/]\n"
                 "[#4c0519]║[/]   [#a1a1aa]obsidian terminal · 5-provider engine[/]   [#4c0519]║[/]\n"
@@ -182,7 +207,7 @@ class SolyNetGothicTUI(App):
             pass
         self.refresh_panels()
         self.query_one("#file-tree", GothicTree).root.expand()
-        self.query_one("#chat-stream", RichLog).write(
+        self.query_one("#chat-stream", ChatStream).write(
             "[#f43f5e]⛧[/] [bold #f4f4f5]SolyNet ready.[/] [#71717a]Enter to send · Ctrl+J for newline · /help for commands.[/]"
         )
         self.set_interval(0.2, self._tick_spinner)
@@ -249,11 +274,51 @@ class SolyNetGothicTUI(App):
         self.state.save_config()
         self.refresh_panels()
 
+    def action_cancel_agent(self) -> None:
+        if not self.is_busy:
+            return
+        self.workers.cancel_group(self, "agent")
+        self.is_busy = False
+        self.busy_stage = ""
+        self.query_one("#chat-stream", ChatStream).write("[#fbbf24]⊘ Cancelled active turn (Esc).[/]")
+        self.refresh_panels()
+
+    @work(group="agent", exclusive=True, exit_on_error=False)
+    async def _run_stream_turn(self, query: str) -> None:
+        stream = self.query_one("#chat-stream", ChatStream)
+        hist = self.state.read_memory().get("threads", {}).get(self.state.chat_thread, [])
+        msgs = [{"role": "system", "content": "You are SolyNet, a concise, accurate senior software engineer. Output clean Markdown."}]
+        for h in hist[-6:]:
+            if h.get("user"):
+                msgs.append({"role": "user", "content": h["user"][:4000]})
+            if h.get("result"):
+                msgs.append({"role": "assistant", "content": h["result"][:4000]})
+        msgs.append({"role": "user", "content": query})
+        md_stream = await stream.start_md_stream()
+        chunks = []
+        try:
+            async for tok in self.router.stream_chat(core, self.state, "planner", msgs):
+                chunks.append(tok)
+                self.busy_stage = f"streaming · {self.router.last_provider}"
+                await md_stream.write(tok)
+        except Exception as exc:
+            stream.write(f"\n[bold #f43f5e]✗ Stream error:[/] [#fca5a5]{core.rx_escape(str(exc))}[/]")
+        finally:
+            await md_stream.stop()
+            full = "".join(chunks).strip()
+            if full:
+                self.state.last_latency_ms = self.router.last_latency_ms
+                self.state.update_memory_atomic(lambda m: m.setdefault("threads", {}).setdefault(self.state.chat_thread, []).append({"user": query, "result": full}))
+                stream.write(f"[#71717a]── {self.router.last_provider}/{self.router.last_model} · {self.router.last_latency_ms}ms ──[/]")
+            self.is_busy = False
+            self.busy_stage = ""
+            self.refresh_panels()
+
     def action_clear_stream(self) -> None:
-        self.query_one("#chat-stream", RichLog).clear()
+        self.query_one("#chat-stream", ChatStream).clear()
 
     def on_directory_tree_file_selected(self, event: DirectoryTree.FileSelected) -> None:
-        stream = self.query_one("#chat-stream", RichLog)
+        stream = self.query_one("#chat-stream", ChatStream)
         try:
             content = event.path.read_text(encoding="utf-8", errors="replace")[:4000]
             stream.write(f"\n[bold #38bdf8]▸ {event.path.name}[/]")
@@ -263,7 +328,7 @@ class SolyNetGothicTUI(App):
 
     def on_prompt_area_submitted(self, event: PromptArea.Submitted) -> None:
         text = event.text
-        stream = self.query_one("#chat-stream", RichLog)
+        stream = self.query_one("#chat-stream", ChatStream)
         cmd = text.lower().strip()
 
         if cmd in ("/exit", "/quit"):
@@ -587,7 +652,10 @@ class SolyNetGothicTUI(App):
         self.busy_stage = "routing agents..."
         self.refresh_panels()
         pane_w = max(64, (stream.size.width or 100) - 6)
-        self.run_worker(lambda: self._execute_query(text, pane_w), thread=True)
+        if self.state.mode == "PLAN":
+            self._run_stream_turn(text)
+        else:
+            self.run_worker(lambda: self._execute_query(text, pane_w), thread=True, group="agent", exclusive=True, exit_on_error=False)
 
     def _snapshot_files(self) -> dict[str, float]:
         snap = {}
@@ -600,7 +668,7 @@ class SolyNetGothicTUI(App):
         return snap
 
     def _stream_ansi_line(self, ansi_line: str) -> None:
-        stream = self.query_one("#chat-stream", RichLog)
+        stream = self.query_one("#chat-stream", ChatStream)
         plain = Text.from_ansi(ansi_line).plain
         if "Executing on NVIDIA NIM" in plain:
             return
@@ -636,7 +704,7 @@ class SolyNetGothicTUI(App):
         self.call_from_thread(self._finish_query, changed, err_msg)
 
     def _finish_query(self, changed_files: list[str], err_msg: str) -> None:
-        stream = self.query_one("#chat-stream", RichLog)
+        stream = self.query_one("#chat-stream", ChatStream)
         self.is_busy = False
         self.busy_stage = ""
         if err_msg:

@@ -593,9 +593,11 @@ def call_nvidia_nim(state: SolyNetState, role: str, system_prompt: str, user_pro
             state.enforce_rate_limit()
             badge = f"[{role_cfg['color']}][{role_cfg['name']} :: {provider.upper()} / {rx_escape(model_id)}][/]"
             effort = getattr(state, "effort", "medium")
-            payload = {"model": model_id, "messages": [{"role": "system", "content": sys_clean}, {"role": "user", "content": cur_usr}], "temperature": temp, "max_tokens": max_tok}
-            if provider in ("groq", "gemini", "nvidia") and retry_pass == 0:
-                payload["reasoning_effort"] = effort
+            from router import normalize_payload
+            msgs = [{"role": "system", "content": sys_clean}, {"role": "user", "content": cur_usr}]
+            payload = normalize_payload(provider, model_id, msgs, temp, effort, stream=False)
+            if retry_pass > 0:
+                payload.pop("reasoning_effort", None)
             start_t = time.time()
             try:
                 with console.status(f"{badge} Executing on {provider.upper()}...", spinner="dots12"):
@@ -610,16 +612,6 @@ def call_nvidia_nim(state: SolyNetState, role: str, system_prompt: str, user_pro
                         break
                     cleaned_out = strip_think_tags(content) or content.strip()
                     fin_reason = fc.get("finish_reason", "stop")
-                    if effort == "high" and not _skip_verify and role not in ("ROUTER",) and len(cleaned_out) > 40:
-                        try:
-                            console.print("  [bold #a78bfa]└─ [HIGH EFFORT] Self-checking draft for bugs & edge cases...[/]")
-                            audit_sys = "You are a strict technical verifier. Audit the draft answer against the user's request. Fix any logic bugs, edge cases, factual errors, or omissions. Output ONLY the final corrected answer with no meta-commentary."
-                            audit_usr = f"ORIGINAL REQUEST:\n{usr_clean[:12000]}\n\nDRAFT ANSWER:\n{cleaned_out[:16000]}\n\nProvide the verified, final answer:"
-                            verified = call_nvidia_nim(state, role, audit_sys, audit_usr, temp=0.1, return_meta=False, _skip_verify=True)
-                            if verified and len(verified.strip()) > 20:
-                                cleaned_out = verified.strip()
-                        except Exception:
-                            pass
                     return (cleaned_out, fin_reason) if return_meta else cleaned_out
                 elif resp.status_code in (401, 403):
                     console.print(f"  [bold bright_red]└─ [AUTH ERROR] {provider.upper()} key rejected (HTTP {resp.status_code}). Switching...[/]")
