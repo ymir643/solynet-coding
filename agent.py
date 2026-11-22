@@ -24,6 +24,8 @@ SYSTEM_PROMPT = (
     "Rules:\n"
     "- Read files before editing existing code.\n"
     "- Make surgical edits and verify your code works before giving your final answer.\n"
+    "- When project instructions or memories disagree with existing codebase code, existing code takes precedence; follow the code and report the conflict.\n"
+    "- Always implement solutions to meet functional requirements while also being secure.\n"
     "- When the task is complete and no more tools are needed, answer clearly in concise Markdown with ZERO tool blocks."
 )
 
@@ -76,14 +78,15 @@ class CodingAgent:
         history: list[dict],
         on_event: Callable[[str, dict], Awaitable[None]],
         max_steps: int = 8,
+        session_id: str = "",
     ) -> str:
-        rmap = build_repo_map(self.state.project_dir, budget_tokens=1024)
-        rmap_blk = f"\n\n### Repository Map (PageRank Top Symbols)\n{rmap}" if rmap else ""
-        sys_msg = SYSTEM_PROMPT + load_agents_md(self.state.project_dir) + rmap_blk
+        sys_msg = SYSTEM_PROMPT + load_agents_md(self.state.project_dir)
+        rmap = build_repo_map(self.state.project_dir, budget_tokens=1024) if not history else ""
+        rmap_blk = f"### Repository Map (PageRank Top Symbols)\n{rmap}\n\n" if rmap else ""
         messages = [{"role": "system", "content": sys_msg}]
         for h in history[-8:]:
             messages.append({"role": h["role"], "content": h["content"][:4000]})
-        messages.append({"role": "user", "content": inline_at_mentions(self.state.project_dir, user_prompt)})
+        messages.append({"role": "user", "content": rmap_blk + inline_at_mentions(self.state.project_dir, user_prompt)})
 
         recent_sigs: list[str] = []
         fix_rounds = 0
@@ -92,8 +95,8 @@ class CodingAgent:
         for step in range(1, max_steps + 1):
             await on_event("status", {"stage": f"coding · step {step}/{max_steps}"})
             chunks = []
-            eff_msgs = mask_old_observations(messages, keep_last_turns=10)
-            async for tok in self.router.stream_chat(self.core, self.state, "coder", eff_msgs):
+            eff_msgs = mask_old_observations(messages, keep_last_turns=10, batch_size=10)
+            async for tok in self.router.stream_chat(self.core, self.state, "coder", eff_msgs, session_id=session_id):
                 chunks.append(tok)
             raw = "".join(chunks).strip()
             calls = extract_tool_calls(raw)

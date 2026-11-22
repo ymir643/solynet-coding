@@ -7,21 +7,31 @@ SKIP_DIRS = {".git", ".venv", "__pycache__", ".solynet_shadow_git", ".solynet_sn
 CODE_EXTS = {".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".c", ".cpp", ".h", ".sh"}
 
 
-def mask_old_observations(messages: list[dict], keep_last_turns: int = 10) -> list[dict]:
-    """Keep recent tool outputs intact; mask older verbose tool outputs to cut token burn."""
+def should_compact(turn: int, cached_tokens: int, stale_tokens: int, p_read: float = 0.30, p_write: float = 3.75, horizon: int = 100) -> bool:
+    """Compact only once stale cache-read spend over remaining turns exceeds one rewrite."""
+    turns_left = max(0, horizon - turn)
+    keep_cost = stale_tokens * p_read / 1e6 * turns_left
+    rewrite_cost = max(0, cached_tokens - stale_tokens) * p_write / 1e6
+    return keep_cost > rewrite_cost
+
+
+def mask_old_observations(messages: list[dict], keep_last_turns: int = 10, batch_size: int = 10) -> list[dict]:
+    """Mask Late, Not Often: keep history strictly append-only between batched block evictions."""
     if not messages:
         return messages
     tool_idxs = [i for i, m in enumerate(messages) if m.get("role") == "user" and str(m.get("content", "")).startswith("Tool results:\n")]
-    if len(tool_idxs) <= keep_last_turns:
+    excess = len(tool_idxs) - keep_last_turns
+    if excess < batch_size:
         return messages
-    to_mask = set(tool_idxs[:-keep_last_turns])
+    mask_count = (excess // batch_size) * batch_size
+    to_mask = set(tool_idxs[:mask_count])
     out = []
     for i, m in enumerate(messages):
         if i in to_mask:
             lines = str(m.get("content", "")).splitlines()
             headers = [l for l in lines if l.startswith("[") and " -> " in l][:4]
             tag = ", ".join(headers) if headers else "prior tool output"
-            out.append({"role": "user", "content": f"[Observation masked — {len(lines)} lines ({tag}); re-read file if needed]"})
+            out.append({"role": "user", "content": f"[Masked: {len(lines)} lines ({tag}); re-read if needed]"})
         else:
             out.append(m)
     return out

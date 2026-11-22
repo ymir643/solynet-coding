@@ -81,6 +81,9 @@ class PromptArea(TextArea):
             super().__init__()
             self.text = text
 
+    async def on_unmount(self) -> None:
+        await self.router.aclose()
+
     def on_mount(self) -> None:
         self.soft_wrap = True
         self.show_line_numbers = False
@@ -356,7 +359,7 @@ class SolyNetGothicTUI(App):
         md_stream = await stream.start_md_stream()
         chunks = []
         try:
-            async for tok in self.router.stream_chat(core, self.state, "search", msgs):
+            async for tok in self.router.stream_chat(core, self.state, "search", msgs, session_id=self.session_id):
                 chunks.append(tok)
                 self.busy_stage = f"search · {self.router.last_provider}"
                 await md_stream.write(tok)
@@ -423,7 +426,7 @@ class SolyNetGothicTUI(App):
                 stream.write(f"[bold #fbbf24]⚠ Doom-loop breaker halted repeated `{data['tool']}` calls.[/]")
 
         try:
-            reply = await agent.run(query, hist, on_evt)
+            reply = await agent.run(query, hist, on_evt, session_id=self.session_id)
             if reply:
                 stream.write(Markdown(reply))
                 self.db.add_message(self.session_id, "assistant", reply)
@@ -455,7 +458,7 @@ class SolyNetGothicTUI(App):
         md_stream = await stream.start_md_stream()
         chunks = []
         try:
-            async for tok in self.router.stream_chat(core, self.state, "planner", msgs):
+            async for tok in self.router.stream_chat(core, self.state, "planner", msgs, session_id=self.session_id):
                 chunks.append(tok)
                 self.busy_stage = f"streaming · {self.router.last_provider}"
                 await md_stream.write(tok)
