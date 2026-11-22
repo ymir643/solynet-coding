@@ -18,7 +18,9 @@ from agent import CodingAgent
 from tools import ShadowGit
 from context import build_repo_map
 from web import resilient_web_search
-from ux_modals import ResumeSessionModal, FileMentionModal, SolyNetCommandProvider
+import asyncio
+from ux_modals import ResumeSessionModal, FileMentionModal, SolyNetCommandProvider, ApprovalModal
+from sandbox import check_bwrap_doctor
 
 
 def trunc(s: str, n: int = 22) -> str:
@@ -80,9 +82,6 @@ class PromptArea(TextArea):
         def __init__(self, text: str) -> None:
             super().__init__()
             self.text = text
-
-    async def on_unmount(self) -> None:
-        await self.router.aclose()
 
     def on_mount(self) -> None:
         self.soft_wrap = True
@@ -164,6 +163,7 @@ class SolyNetGothicTUI(App):
         self.session_id = self.db.create_session(self.state.project_name)
         self.sandbox_mode = "workspace-write"
         self.approval_policy = "on-request"
+        self.session_allow_rules: set[str] = set()
         self.busy_stage = ""
         self.is_busy = False
         self._busy_start = 0.0
@@ -215,6 +215,9 @@ class SolyNetGothicTUI(App):
                 inp.remove_class("busy-a", "busy-b")
                 if hasattr(self, "refresh_panels"):
                     self.refresh_panels()
+
+    async def on_unmount(self) -> None:
+        await self.router.aclose()
 
     def on_mount(self) -> None:
         self.set_interval(0.12, self._tick_busy_dock)
@@ -310,6 +313,26 @@ class SolyNetGothicTUI(App):
                 ta.insert(f"@{rel} ")
             ta.focus()
         self.push_screen(FileMentionModal(self.state.project_dir), _on_file)
+
+    async def request_approval(self, tool_name: str, args: dict) -> tuple[bool, str]:
+        cmd_preview = str(args.get("command") or args.get("cmd") or args.get("file_path") or args.get("path") or args)[:280]
+        rule_key = f"{tool_name}:{(cmd_preview.split()[0] if tool_name == 'run_shell' and cmd_preview.split() else '*')}"
+        if rule_key in self.session_allow_rules:
+            return True, "session-rule"
+        summary = f"sandbox={self.sandbox_mode} · policy={self.approval_policy} · rule={rule_key}"
+        modal = ApprovalModal(tool_name, summary, cmd_preview, rule_key)
+        try:
+            decision, info = await self.push_screen_wait(modal)
+        except asyncio.CancelledError:
+            if modal in self.screen_stack:
+                self.pop_screen()
+            raise
+        if decision == "allow_session" and info:
+            self.session_allow_rules.add(info)
+            return True, "allow-session"
+        if decision == "allow_once":
+            return True, "allow-once"
+        return False, info or "denied"
 
     def _run_palette_action(self, action: str) -> None:
         if action == "__toggle_left__":
@@ -407,7 +430,7 @@ class SolyNetGothicTUI(App):
         stream = self.query_one("#chat-stream", ChatStream)
         self.db.add_message(self.session_id, "user", query)
         hist = self.db.get_messages(self.session_id, limit=12)[:-1]
-        agent = CodingAgent(core, self.state, self.router, sandbox_mode=self.sandbox_mode)
+        agent = CodingAgent(core, self.state, self.router, sandbox_mode=self.sandbox_mode, approval_policy=self.approval_policy, approval_cb=self.request_approval)
 
         async def on_evt(kind: str, data: dict) -> None:
             if kind == "status":
@@ -853,6 +876,24 @@ class SolyNetGothicTUI(App):
             self._busy_start = time.monotonic()
             self.busy_stage = "compacting context..."
             self._run_compact_turn()
+            return
+        if cmd == "/doctor":
+            d = check_bwrap_doctor()
+            color = "#34d399" if d["ok"] else "#fbbf24"
+            profs = ", ".join(d["existing_profiles"]) or "none"
+            msg = (
+                f"[bold {color}]⛧ SolyNet Sandbox Doctor[/]\n"
+                f"  bwrap binary      : {d['bwrap'] or 'MISSING'}\n"
+                f"  userns restricted : {d['userns_restricted']}\n"
+                f"  existing profiles : {profs}\n"
+                f"  status            : {core.rx_escape(d['detail'])}"
+            )
+            if not d["ok"]:
+                if d["existing_profiles"]:
+                    msg += "\n[bold #f43f5e]⚠ Existing /usr/bin/bwrap AppArmor profile detected — avoid creating a duplicate profile (causes attachment collision).[/]"
+                else:
+                    msg += "\n[#94a3b8]Fix on Pop!_OS / Ubuntu 24.04: add /etc/apparmor.d/bwrap with `abi <abi/4.0>,` and `profile bwrap /usr/bin/bwrap flags=(unconfined) { userns, }` then `sudo apparmor_parser -r /etc/apparmor.d/bwrap`.[/]"
+            stream.write(msg)
             return
         if cmd == "/help":
             stream.write(Markdown(

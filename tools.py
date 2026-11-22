@@ -1,4 +1,7 @@
 import difflib
+import hashlib
+import os
+import tempfile
 import fnmatch
 import re
 import subprocess
@@ -113,6 +116,17 @@ def fuzzy_replace(content: str, old: str, new: str) -> tuple[str | None, str]:
     return None, "no match across all 9 tiers"
 
 
+READ_ONLY_TOOLS = {
+    "read_file", "read_symbol", "list_symbols", "glob_files", "grep_files",
+    "lsp_symbols", "lsp_definition", "lsp_references", "lsp_diagnostics",
+    "web_search", "fetch_url", "memory_search",
+}
+
+def is_concurrency_safe(tool_name: str, args: dict | None = None) -> bool:
+    """Fail-closed concurrency rule: only proven read-only tools parallelize."""
+    return tool_name in READ_ONLY_TOOLS
+
+
 class WorkspaceTools:
     SKIP_DIRS = {".git", ".venv", "__pycache__", ".solynet_shadow_git", ".solynet_snapshots", "node_modules"}
 
@@ -121,6 +135,29 @@ class WorkspaceTools:
         self.sandbox_mode = sandbox_mode
         self.shadow = ShadowGit(self.root)
         self.edited_files: list[str] = []
+        self.file_ledger: dict[str, tuple[int, int, str]] = {}
+        self.file_snapshots: dict[str, str] = {}
+
+    def _record_read(self, rel: str, fp: Path, text: str) -> None:
+        st = fp.stat()
+        h = hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()
+        self.file_ledger[rel] = (st.st_mtime_ns, st.st_size, h)
+        self.file_snapshots[rel] = text
+
+    def _atomic_write(self, fp: Path, text: str) -> None:
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        mode = fp.stat().st_mode & 0o777 if fp.exists() else 0o644
+        fd, tmp = tempfile.mkstemp(dir=str(fp.parent), prefix='.solynet_tmp_')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(text)
+                f.flush()
+            os.chmod(tmp, mode)
+            os.replace(tmp, fp)
+        except Exception:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
 
     def _safe(self, rel: str) -> Path:
         p = (self.root / rel.lstrip("/")).resolve()
@@ -135,7 +172,9 @@ class WorkspaceTools:
             return {"ok": False, "output": f"File not found: {rel}"}
         start = max(1, int(kw.get("start_line", 1)))
         end = max(start, int(kw.get("end_line", start + 240)))
-        lines = fp.read_text("utf-8", "replace").splitlines()
+        raw_text = fp.read_text("utf-8", "replace")
+        self._record_read(rel, fp, raw_text)
+        lines = raw_text.splitlines()
         body = "\n".join(f"{i:4d} | {lines[i - 1]}" for i in range(start, min(end, len(lines)) + 1))
         return {"ok": True, "output": f"{rel} ({len(lines)} lines total)\n{body}"}
 
@@ -146,7 +185,20 @@ class WorkspaceTools:
         if not rel:
             return {"ok": False, "output": "Missing file_path parameter."}
         fp = self._safe(rel)
-        before = fp.read_text("utf-8", "replace") if fp.exists() else ""
+        existed = fp.exists()
+        before = fp.read_text("utf-8", "replace") if existed else ""
+        if existed:
+            if rel not in self.file_ledger:
+                return {"ok": False, "code": "UNREAD_FILE", "output": f"UNREAD_FILE: Read {rel} via read_file before editing existing code."}
+            rec_mt, rec_sz, rec_hash = self.file_ledger[rel]
+            cur_st = fp.stat()
+            if cur_st.st_mtime_ns != rec_mt or cur_st.st_size != rec_sz:
+                cur_hash = hashlib.sha256(before.encode("utf-8", "replace")).hexdigest()
+                if cur_hash != rec_hash:
+                    old_snap = self.file_snapshots.get(rel, "")
+                    stale_diff = "\n".join(difflib.unified_diff(old_snap.splitlines(), before.splitlines(), fromfile=f"read/{rel}", tofile=f"disk/{rel}", lineterm=""))[:2500]
+                    self._record_read(rel, fp, before)
+                    return {"ok": False, "code": "READ_STALE", "output": f"READ_STALE: {rel} changed on disk since last read. Reconcile against fresh diff and retry:\n{stale_diff}"}
         content = kw.get("content")
         old_s = kw.get("old_string") if "old_string" in kw else kw.get("old_str")
         new_s = kw.get("new_string") if "new_string" in kw else kw.get("new_str")
@@ -161,8 +213,8 @@ class WorkspaceTools:
             return {"ok": False, "output": "Provide either 'content' (new/small file) or 'old_string' + 'new_string'."}
 
         self.shadow.checkpoint(f"pre-edit {rel}")
-        fp.parent.mkdir(parents=True, exist_ok=True)
-        fp.write_text(after, encoding="utf-8")
+        self._atomic_write(fp, after)
+        self._record_read(rel, fp, after)
         if rel not in self.edited_files:
             self.edited_files.append(rel)
         diff = "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), fromfile=f"a/{rel}", tofile=f"b/{rel}", lineterm=""))
@@ -200,12 +252,13 @@ class WorkspaceTools:
         cmd = (kw.get("command") or kw.get("cmd") or "").strip()
         if not cmd:
             return {"ok": False, "output": "Missing command."}
-        try:
-            r = subprocess.run(cmd, shell=True, cwd=str(self.root), capture_output=True, text=True, timeout=int(kw.get("timeout", 30)))
-            out = ((r.stdout or "") + (r.stderr or "")).strip()[:4000]
-            return {"ok": r.returncode == 0, "output": f"exit={r.returncode}\n{out}" if out else f"exit={r.returncode} (no output)"}
-        except Exception as e:
-            return {"ok": False, "output": f"Shell error: {e}"}
+        from sandbox import run_sandboxed
+        return run_sandboxed(
+            cmd, self.root, sandbox_mode=self.sandbox_mode,
+            allow_net=bool(kw.get("allow_net", False)),
+            timeout=int(kw.get("timeout", 30)),
+            allow_unsandboxed=bool(kw.get("allow_unsandboxed", False)),
+        )
 
     def verify_workspace(self) -> tuple[bool, str]:
         """Deterministic build/syntax/test gate on edited files."""

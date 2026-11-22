@@ -156,3 +156,44 @@ class SolyNetCommandProvider(Provider):
             score = matcher.match(f"{title} {desc}")
             if score > 0:
                 yield Hit(score, matcher.highlight(title), partial(self.app._run_palette_action, action), help=desc)
+
+
+class ApprovalModal(ModalScreen[tuple[str, str]]):
+    """Bidirectional approval gate for state-mutating or shell actions."""
+    BINDINGS = [
+        Binding("y", "allow_once", "Allow Once"),
+        Binding("a", "allow_session", "Allow Session"),
+        Binding("n", "deny", "Deny"),
+        Binding("escape", "deny", "Deny"),
+    ]
+    CSS = """
+    ApprovalModal { align: center middle; background: rgba(0, 0, 0, 0.82); }
+    #ap-box { width: 84; max-height: 82%; background: #08080c; border: double #9f1239; padding: 1 2; }
+    #ap-title { color: #f43f5e; text-style: bold; padding-bottom: 1; }
+    #ap-meta { color: #c9a84c; padding-bottom: 1; }
+    #ap-prev { height: auto; max-height: 16; background: #050507; color: #e4e4e7; border: solid #27272a; padding: 1; overflow-y: auto; }
+    #ap-hint { color: #94a3b8; padding-top: 1; }
+    """
+
+    def __init__(self, tool_name: str, summary: str, preview: str, rule_key: str):
+        super().__init__()
+        self.tool_name = tool_name
+        self.summary = summary
+        self.preview = preview[:3000]
+        self.rule_key = rule_key
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="ap-box"):
+            yield Label(f"⛧ Approval Required · {self.tool_name}", id="ap-title")
+            yield Label(self.summary, id="ap-meta")
+            yield Label(self.preview, id="ap-prev")
+            yield Label("[y] Allow Once   ·   [a] Allow Session Rule   ·   [n / Esc] Deny", id="ap-hint")
+
+    def action_allow_once(self) -> None:
+        self.dismiss(("allow_once", ""))
+
+    def action_allow_session(self) -> None:
+        self.dismiss(("allow_session", self.rule_key))
+
+    def action_deny(self) -> None:
+        self.dismiss(("deny", "Denied by user"))

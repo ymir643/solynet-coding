@@ -2,7 +2,7 @@ import json
 import re
 from pathlib import Path
 from typing import Callable, Awaitable
-from tools import WorkspaceTools
+from tools import WorkspaceTools, is_concurrency_safe
 from context import build_repo_map, mask_old_observations
 
 FENCE = "`" * 3
@@ -66,11 +66,13 @@ def extract_tool_calls(text: str) -> list[dict]:
 
 
 class CodingAgent:
-    def __init__(self, core, state, router, sandbox_mode: str = "workspace-write"):
+    def __init__(self, core, state, router, sandbox_mode: str = "workspace-write", approval_policy: str = "on-request", approval_cb=None):
         self.core = core
         self.state = state
         self.router = router
         self.tools = WorkspaceTools(state.project_dir, sandbox_mode=sandbox_mode)
+        self.approval_policy = approval_policy
+        self.approval_cb = approval_cb
 
     async def run(
         self,
@@ -123,6 +125,16 @@ class CodingAgent:
                     await on_event("doom", {"tool": tname})
                     return f"Stopped by doom-loop breaker: `{tname}` repeated 3 identical times.\n\nLast draft:\n{raw}"
 
+                needs_ask = (not is_concurrency_safe(tname, targs)) and (
+                    self.approval_policy == "untrusted" or (self.approval_policy == "on-request" and tname == "run_shell")
+                )
+                if needs_ask and self.approval_cb is not None:
+                    ok_ap, ap_reason = await self.approval_cb(tname, targs)
+                    if not ok_ap:
+                        res = {"ok": False, "output": f"Permission denied for {tname}: {ap_reason}"}
+                        await on_event("tool", {"tool": tname, "args": targs, "result": res})
+                        tool_outputs.append(f"[{tname} -> DENIED]\n{res['output']}")
+                        continue
                 fn = getattr(self.tools, tname, None)
                 res = fn(**targs) if callable(fn) else {"ok": False, "output": f"Unknown tool: {tname}"}
                 await on_event("tool", {"tool": tname, "args": targs, "result": res})
