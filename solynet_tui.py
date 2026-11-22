@@ -895,6 +895,25 @@ class SolyNetGothicTUI(App):
                     msg += "\n[#94a3b8]Fix on Pop!_OS / Ubuntu 24.04: add /etc/apparmor.d/bwrap with `abi <abi/4.0>,` and `profile bwrap /usr/bin/bwrap flags=(unconfined) { userns, }` then `sudo apparmor_parser -r /etc/apparmor.d/bwrap`.[/]"
             stream.write(msg)
             return
+        if cmd == "/memories":
+            items = self.db.search_memories(self.state.project_name, arg, limit=12)
+            if not items:
+                stream.write("[#94a3b8]No saved project memories yet.[/]")
+            else:
+                lines = [f"[bold #c9a84c]⛧ Project Memories ({len(items)})[/]"]
+                for m in items:
+                    lines.append(f"  [{m['id']}] [#38bdf8]{m['kind']}[/] ({m['confirmation_state']}) — [bold]{core.rx_escape(m['title'])}[/]")
+                stream.write("\n".join(lines))
+            return
+        if cmd == "/skills":
+            from skills import discover_skills
+            sk = discover_skills(self.state.project_dir)
+            if not sk:
+                stream.write("[#94a3b8]No SKILL.md files found in ~/.solynet/skills or .solynet/skills.[/]")
+            else:
+                lines = [f"[bold #c9a84c]⛧ Available Skills ({len(sk)})[/]"] + [f"  • [bold]{s.name}[/]: {core.rx_escape(s.description)}" for s in sk.values()]
+                stream.write("\n".join(lines))
+            return
         if cmd == "/help":
             stream.write(Markdown(
                 "### ⛧ SolyNet Commands & Shortcuts\n"

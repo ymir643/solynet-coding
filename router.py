@@ -355,3 +355,19 @@ class SmartRouter:
                 errors.append(f"{provider}/{model_id}: {type(e).__name__}")
 
         raise RuntimeError("All providers failed:\n" + "\n".join(errors))
+
+
+def classify_complexity(user_prompt: str, mode: str = "AUTO", effort: str = "medium", retry_count: int = 0) -> str:
+    """Zero-latency 4-tier heuristic router on raw user prompt (strips harness boilerplate)."""
+    if retry_count >= 2 or effort == "high":
+        return "REASONING"
+    q = (user_prompt or "").strip().lower()
+    if mode == "SEARCH":
+        return "SIMPLE"
+    at_refs = len(re.findall(r"@[A-Za-z0-9_./-]+", user_prompt or ""))
+    complex_kw = ("refactor", "redesign", "architect", "migrate", "concurrency", "deadlock", "race condition", "multi-file")
+    if at_refs >= 3 or any(k in q for k in complex_kw) or len(q) > 450:
+        return "COMPLEX"
+    if mode == "PLAN" and at_refs == 0 and len(q) < 120:
+        return "SIMPLE"
+    return "MEDIUM"

@@ -16,6 +16,10 @@ ALLOWED_KEYS = {
     "lsp_definition": {"file_path", "line", "column"},
     "lsp_references": {"file_path", "line", "column"},
     "lsp_diagnostics": {"file_path"},
+    "memory_search": {"query"},
+    "memory_save": {"kind", "title", "content"},
+    "read_skill": {"name"},
+    "explore_codebase": {"question", "scope"},
 }
 
 def _fn(name: str, desc: str, props: dict, req: list[str]) -> dict:
@@ -37,6 +41,10 @@ TOOL_SCHEMAS = [
     _fn("lsp_definition", "Go to definition via Python LSP.", {"file_path": {"type": "string"}, "line": {"type": "integer"}, "column": {"type": "integer"}}, ["file_path", "line"]),
     _fn("lsp_references", "Find all references via Python LSP.", {"file_path": {"type": "string"}, "line": {"type": "integer"}, "column": {"type": "integer"}}, ["file_path", "line"]),
     _fn("lsp_diagnostics", "Get Python LSP type diagnostics for a file.", {"file_path": {"type": "string"}}, ["file_path"]),
+    _fn("memory_search", "Search cross-session project memories.", {"query": {"type": "string"}}, ["query"]),
+    _fn("memory_save", "Save a reusable project memory or bug-prevention directive.", {"kind": {"type": "string"}, "title": {"type": "string"}, "content": {"type": "string"}}, ["title", "content"]),
+    _fn("read_skill", "Load full instructions for an available SKILL.md.", {"name": {"type": "string"}}, ["name"]),
+    _fn("explore_codebase", "Delegate wide read-only codebase search to a fast Explore subagent.", {"question": {"type": "string"}, "scope": {"type": "string"}}, ["question"]),
 ]
 
 

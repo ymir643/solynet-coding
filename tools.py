@@ -120,7 +120,7 @@ def fuzzy_replace(content: str, old: str, new: str) -> tuple[str | None, str]:
 READ_ONLY_TOOLS = {
     "read_file", "read_symbol", "list_symbols", "glob_files", "grep_files",
     "lsp_symbols", "lsp_definition", "lsp_references", "lsp_diagnostics",
-    "web_search", "fetch_url", "memory_search",
+    "web_search", "fetch_url", "memory_search", "read_skill", "explore_codebase",
 }
 
 def is_concurrency_safe(tool_name: str, args: dict | None = None) -> bool:
@@ -396,3 +396,26 @@ class WorkspaceTools:
             return {"ok": False, "output": "File not found."}
         diags = self._get_lsp().get_diagnostics(fp)
         return {"ok": True, "output": "\n".join(diags) if diags else "(no LSP diagnostics)"}
+
+    def memory_search(self, **kw) -> dict:
+        from db import SessionDB
+        q = (kw.get("query") or "").strip()
+        hits = SessionDB().search_memories(self.root.name, q, limit=6)
+        if not hits:
+            return {"ok": True, "output": "(no matching project memories)"}
+        lines = [f"[{m['id']}] ({m['kind']}/{m['confirmation_state']}) {m['title']}: {m['content'][:240]}" for m in hits]
+        return {"ok": True, "output": "\n".join(lines)}
+
+    def memory_save(self, **kw) -> dict:
+        from db import SessionDB
+        title = (kw.get("title") or "").strip()
+        content = (kw.get("content") or "").strip()
+        if not title or not content:
+            return {"ok": False, "output": "Provide title and content."}
+        mid = SessionDB().save_memory(self.root.name, kw.get("kind", "procedural"), title, content)
+        return {"ok": True, "output": f"Saved candidate memory {mid} ({title})."}
+
+    def read_skill(self, **kw) -> dict:
+        from skills import load_skill_body
+        ok, body = load_skill_body(self.root, kw.get("name") or "")
+        return {"ok": ok, "output": body}

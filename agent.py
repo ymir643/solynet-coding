@@ -6,6 +6,8 @@ from typing import Callable, Awaitable
 from tools import WorkspaceTools, is_concurrency_safe
 from context import build_repo_map, mask_old_observations
 from tool_wire import TOOL_SCHEMAS, partition_tool_calls
+from skills import format_skills_catalog
+from explore import run_explore_subagent
 
 FENCE = "`" * 3
 SYSTEM_PROMPT = (
@@ -87,13 +89,18 @@ class CodingAgent:
                 res = {"ok": False, "output": f"Permission denied for {tname}: {ap_reason}"}
                 await on_event("tool", {"tool": tname, "args": targs, "result": res})
                 return res
-        fn = getattr(self.tools, tname, None)
-        res = await asyncio.to_thread(fn, **targs) if callable(fn) else {"ok": False, "output": f"Unknown tool: {tname}"}
+        if tname == "explore_codebase":
+            out = await run_explore_subagent(self.core, self.state, self.router, targs.get("question", ""), targs.get("scope", ""))
+            res = {"ok": True, "output": out}
+        else:
+            fn = getattr(self.tools, tname, None)
+            res = await asyncio.to_thread(fn, **targs) if callable(fn) else {"ok": False, "output": f"Unknown tool: {tname}"}
         await on_event("tool", {"tool": tname, "args": targs, "result": res})
         return res
 
     async def run(self, user_prompt: str, history: list[dict], on_event: Callable[[str, dict], Awaitable[None]], max_steps: int = 8, session_id: str = "") -> str:
-        sys_msg = SYSTEM_PROMPT + load_agents_md(self.state.project_dir)
+        sk_cat = format_skills_catalog(self.state.project_dir)
+        sys_msg = SYSTEM_PROMPT + load_agents_md(self.state.project_dir) + (f"\n\n{sk_cat}" if sk_cat else "")
         rmap = build_repo_map(self.state.project_dir, budget_tokens=1024) if not history else ""
         rmap_blk = f"### Repository Map (PageRank Top Symbols)\n{rmap}\n\n" if rmap else ""
         messages = [{"role": "system", "content": sys_msg}]
