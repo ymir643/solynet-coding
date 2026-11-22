@@ -19,7 +19,7 @@ def mask_old_observations(messages: list[dict], keep_last_turns: int = 10, batch
     """Mask Late, Not Often: keep history strictly append-only between batched block evictions."""
     if not messages:
         return messages
-    tool_idxs = [i for i, m in enumerate(messages) if m.get("role") == "user" and str(m.get("content", "")).startswith("Tool results:\n")]
+    tool_idxs = [i for i, m in enumerate(messages) if m.get("role") == "tool" or (m.get("role") == "user" and str(m.get("content", "")).startswith("Tool results:\n"))]
     excess = len(tool_idxs) - keep_last_turns
     if excess < batch_size:
         return messages
@@ -31,7 +31,9 @@ def mask_old_observations(messages: list[dict], keep_last_turns: int = 10, batch
             lines = str(m.get("content", "")).splitlines()
             headers = [l for l in lines if l.startswith("[") and " -> " in l][:4]
             tag = ", ".join(headers) if headers else "prior tool output"
-            out.append({"role": "user", "content": f"[Masked: {len(lines)} lines ({tag}); re-read if needed]"})
+            masked_m = dict(m)
+            masked_m["content"] = f"[Masked: {len(lines)} lines ({tag}); re-read if needed]"
+            out.append(masked_m)
         else:
             out.append(m)
     return out

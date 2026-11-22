@@ -80,3 +80,51 @@ if __name__ == "__main__":
     test_batched_masking_prefix_invariance()
     asyncio.run(test_router_pool_ewma_and_affinity())
     print("[✓] PHASE 1 OFFLINE REPLAY ALL GREEN!")
+
+
+async def test_phase2b_native_tools_and_partitioning():
+    from tool_wire import StreamingToolAssembler, TOOL_SCHEMAS, partition_tool_calls, ToolCall
+    from tools import is_concurrency_safe
+
+    # 1. Gemini bug replay: colliding index=0 with distinct ids + concatenated JSON + empty id
+    asm = StreamingToolAssembler()
+    asm.feed([{"index": 0, "id": "call_a", "function": {"name": "read_file", "arguments": '{"path":"a.py"}'}}])
+    asm.feed([{"index": 0, "id": "call_b", "function": {"name": "glob_files", "arguments": '{"pattern":"*.py"}'}}])
+    asm.feed([{"index": None, "id": "", "function": {"name": "read_file", "arguments": '{"file_path":"x.py"}{"file_path":"y.py"}'}}])
+    parsed = asm.finalize()
+    assert len(parsed) == 4, f"Expected 4 recovered Gemini calls, got {parsed}"
+    assert parsed[0].args == {"file_path": "a.py"} and parsed[1].name == "glob_files"
+    assert parsed[2].id and parsed[3].id and parsed[2].id != parsed[3].id
+    assert parsed[2].args == {"file_path": "x.py"} and parsed[3].args == {"file_path": "y.py"}
+
+    # 2. Fail-closed concurrency partitioning: [R, R, W, R, R] -> [(True, 2), (False, 1), (True, 2)]
+    seq = [ToolCall("1", "read_file", {}), ToolCall("2", "grep_files", {}), ToolCall("3", "edit_file", {}), ToolCall("4", "glob_files", {}), ToolCall("5", "web_search", {})]
+    parts = partition_tool_calls(seq, is_concurrency_safe)
+    assert [(p, len(b)) for p, b in parts] == [(True, 2), (False, 1), (True, 2)], f"Bad partition: {parts}"
+
+    # 3. Cohere never receives parallel_tool_calls + Groq HTTP 400 tool_use_failed recovers cleanly
+    seen_cohere_keys = []
+    def mock_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode())
+        if "cohere" in req.url.host:
+            seen_cohere_keys.extend(body.keys())
+            sse = 'data: {"choices":[{"delta":{"content":"COHERE_OK"}}]}\n\ndata: [DONE]\n\n'
+            return httpx.Response(200, content=sse.encode())
+        err = {"error": {"code": "tool_use_failed", "failed_generation": '<function=read_file>{"path":"demo.py"}</function>'}}
+        return httpx.Response(400, json=err)
+
+    st = core.SolyNetState()
+    router = SmartRouter(transport=httpx.MockTransport(mock_handler))
+    orig = core.MODELS["coder"]["candidates"]
+    try:
+        core.MODELS["coder"]["candidates"] = ["groq::openai/gpt-oss-120b"]
+        res_g = await router.stream_turn(core, st, "coder", [{"role": "user", "content": "read demo.py"}], tools=TOOL_SCHEMAS)
+        assert res_g["tier"] == 2 and len(res_g["tool_calls"]) == 1 and res_g["tool_calls"][0].args == {"file_path": "demo.py"}
+
+        core.MODELS["coder"]["candidates"] = ["cohere::command-a-03-2025"]
+        res_c = await router.stream_turn(core, st, "coder", [{"role": "user", "content": "hi"}], tools=TOOL_SCHEMAS)
+        assert res_c["text"] == "COHERE_OK" and "parallel_tool_calls" not in seen_cohere_keys
+    finally:
+        core.MODELS["coder"]["candidates"] = orig
+        await router.aclose()
+    print("  [✓] 3. Phase 2B passed: Gemini index/concat recovery, Groq 400 recovery, Cohere guard & parallel partition")

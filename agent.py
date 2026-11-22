@@ -1,9 +1,11 @@
+import asyncio
 import json
 import re
 from pathlib import Path
 from typing import Callable, Awaitable
 from tools import WorkspaceTools, is_concurrency_safe
 from context import build_repo_map, mask_old_observations
+from tool_wire import TOOL_SCHEMAS, partition_tool_calls
 
 FENCE = "`" * 3
 SYSTEM_PROMPT = (
@@ -74,14 +76,23 @@ class CodingAgent:
         self.approval_policy = approval_policy
         self.approval_cb = approval_cb
 
-    async def run(
-        self,
-        user_prompt: str,
-        history: list[dict],
-        on_event: Callable[[str, dict], Awaitable[None]],
-        max_steps: int = 8,
-        session_id: str = "",
-    ) -> str:
+    async def _exec_one(self, call, on_event) -> dict:
+        tname, targs = call.name, call.args
+        needs_ask = (not is_concurrency_safe(tname, targs)) and (
+            self.approval_policy == "untrusted" or (self.approval_policy == "on-request" and tname == "run_shell")
+        )
+        if needs_ask and self.approval_cb is not None:
+            ok_ap, ap_reason = await self.approval_cb(tname, targs)
+            if not ok_ap:
+                res = {"ok": False, "output": f"Permission denied for {tname}: {ap_reason}"}
+                await on_event("tool", {"tool": tname, "args": targs, "result": res})
+                return res
+        fn = getattr(self.tools, tname, None)
+        res = await asyncio.to_thread(fn, **targs) if callable(fn) else {"ok": False, "output": f"Unknown tool: {tname}"}
+        await on_event("tool", {"tool": tname, "args": targs, "result": res})
+        return res
+
+    async def run(self, user_prompt: str, history: list[dict], on_event: Callable[[str, dict], Awaitable[None]], max_steps: int = 8, session_id: str = "") -> str:
         sys_msg = SYSTEM_PROMPT + load_agents_md(self.state.project_dir)
         rmap = build_repo_map(self.state.project_dir, budget_tokens=1024) if not history else ""
         rmap_blk = f"### Repository Map (PageRank Top Symbols)\n{rmap}\n\n" if rmap else ""
@@ -91,17 +102,13 @@ class CodingAgent:
         messages.append({"role": "user", "content": rmap_blk + inline_at_mentions(self.state.project_dir, user_prompt)})
 
         recent_sigs: list[str] = []
-        fix_rounds = 0
-        final_reply = ""
+        fix_rounds, final_reply = 0, ""
 
         for step in range(1, max_steps + 1):
             await on_event("status", {"stage": f"coding · step {step}/{max_steps}"})
-            chunks = []
             eff_msgs = mask_old_observations(messages, keep_last_turns=10, batch_size=10)
-            async for tok in self.router.stream_chat(self.core, self.state, "coder", eff_msgs, session_id=session_id):
-                chunks.append(tok)
-            raw = "".join(chunks).strip()
-            calls = extract_tool_calls(raw)
+            turn = await self.router.stream_turn(self.core, self.state, "coder", eff_msgs, tools=TOOL_SCHEMAS, session_id=session_id)
+            raw, calls, tier = turn["text"], turn["tool_calls"], turn["tier"]
 
             if not calls:
                 if self.tools.edited_files and fix_rounds < 3:
@@ -115,32 +122,38 @@ class CodingAgent:
                 final_reply = raw
                 break
 
-            messages.append({"role": "assistant", "content": raw})
-            tool_outputs = []
-            for call in calls:
-                tname, targs = call["tool"], call["args"]
-                sig = f"{tname}:{json.dumps(targs, sort_keys=True)}"
+            # Doom-loop guard before running batch
+            for c in calls:
+                sig = f"{c.name}:{json.dumps(c.args, sort_keys=True)}"
                 recent_sigs.append(sig)
                 if len(recent_sigs) >= 3 and recent_sigs[-1] == recent_sigs[-2] == recent_sigs[-3]:
-                    await on_event("doom", {"tool": tname})
-                    return f"Stopped by doom-loop breaker: `{tname}` repeated 3 identical times.\n\nLast draft:\n{raw}"
+                    await on_event("doom", {"tool": c.name})
+                    return f"Stopped by doom-loop breaker: `{c.name}` repeated 3 identical times.\n\nLast draft:\n{raw}"
 
-                needs_ask = (not is_concurrency_safe(tname, targs)) and (
-                    self.approval_policy == "untrusted" or (self.approval_policy == "on-request" and tname == "run_shell")
-                )
-                if needs_ask and self.approval_cb is not None:
-                    ok_ap, ap_reason = await self.approval_cb(tname, targs)
-                    if not ok_ap:
-                        res = {"ok": False, "output": f"Permission denied for {tname}: {ap_reason}"}
-                        await on_event("tool", {"tool": tname, "args": targs, "result": res})
-                        tool_outputs.append(f"[{tname} -> DENIED]\n{res['output']}")
-                        continue
-                fn = getattr(self.tools, tname, None)
-                res = fn(**targs) if callable(fn) else {"ok": False, "output": f"Unknown tool: {tname}"}
-                await on_event("tool", {"tool": tname, "args": targs, "result": res})
-                tool_outputs.append(f"[{tname} -> {'OK' if res.get('ok') else 'ERR'}]\n{res.get('output', '')[:3500]}")
+            # Execute partitioned batches: READ_ONLY in parallel, WRITE/UNSAFE strictly serial
+            results_map: dict[str, dict] = {}
+            for is_parallel, batch in partition_tool_calls(calls, is_concurrency_safe):
+                if is_parallel and len(batch) > 1:
+                    batch_res = await asyncio.gather(*(self._exec_one(c, on_event) for c in batch))
+                    for c, r in zip(batch, batch_res):
+                        results_map[c.id] = r
+                else:
+                    for c in batch:
+                        results_map[c.id] = await self._exec_one(c, on_event)
 
-            messages.append({"role": "user", "content": "Tool results:\n" + "\n\n".join(tool_outputs)})
+            if tier in (1, 2):
+                messages.append({
+                    "role": "assistant",
+                    "content": raw or None,
+                    "tool_calls": [{"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.args, sort_keys=True)}} for c in calls],
+                })
+                for c in calls:
+                    r = results_map[c.id]
+                    messages.append({"role": "tool", "tool_call_id": c.id, "name": c.name, "content": str(r.get("output", ""))[:3500]})
+            else:
+                messages.append({"role": "assistant", "content": raw})
+                fb_out = "\n\n".join(f"[{c.name} -> {'OK' if results_map[c.id].get('ok') else 'ERR'}]\n{str(results_map[c.id].get('output', ''))[:3500]}" for c in calls)
+                messages.append({"role": "user", "content": "Tool results:\n" + fb_out})
             final_reply = raw
 
         return final_reply
