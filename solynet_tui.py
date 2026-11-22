@@ -16,6 +16,8 @@ from router import SmartRouter
 from db import SessionDB
 from agent import CodingAgent
 from tools import ShadowGit
+from context import build_repo_map
+from web import resilient_web_search
 from ux_modals import ResumeSessionModal, FileMentionModal, SolyNetCommandProvider
 
 
@@ -338,6 +340,64 @@ class SolyNetGothicTUI(App):
         self.busy_stage = ""
         self.query_one("#chat-stream", ChatStream).write("[#fbbf24]⊘ Cancelled active turn (Esc).[/]")
         self.refresh_panels()
+
+    @work(group="agent", exclusive=True, exit_on_error=False)
+    async def _run_search_turn(self, query: str) -> None:
+        stream = self.query_one("#chat-stream", ChatStream)
+        self.db.add_message(self.session_id, "user", query)
+        self.busy_stage = "web · searching..."
+        import asyncio
+        res = await asyncio.to_thread(resilient_web_search, query, 5)
+        stream.add_collapsible(f"Web Sources ({res['provider']})", res["output"])
+        msgs = [
+            {"role": "system", "content": "Synthesize the web results into concise Markdown bullets answering the user's question, ending with source URLs."},
+            {"role": "user", "content": f"QUESTION: {query}\n\nWEB RESULTS:\n{res['output'][:6000]}"},
+        ]
+        md_stream = await stream.start_md_stream()
+        chunks = []
+        try:
+            async for tok in self.router.stream_chat(core, self.state, "search", msgs):
+                chunks.append(tok)
+                self.busy_stage = f"search · {self.router.last_provider}"
+                await md_stream.write(tok)
+        except Exception as exc:
+            stream.write(f"\n[bold #f43f5e]✗ Search error:[/] [#fca5a5]{core.rx_escape(str(exc))}[/]")
+        finally:
+            await md_stream.stop()
+            full = "".join(chunks).strip()
+            if full:
+                self.db.add_message(self.session_id, "assistant", full)
+                self.state.last_latency_ms = self.router.last_latency_ms
+                stream.write(f"[#71717a]── {self.router.last_provider}/{self.router.last_model} · {self.router.last_latency_ms}ms ──[/]")
+            self.is_busy = False
+            self.busy_stage = ""
+            self.refresh_panels()
+
+    @work(group="agent", exclusive=True, exit_on_error=False)
+    async def _run_compact_turn(self) -> None:
+        stream = self.query_one("#chat-stream", ChatStream)
+        msgs = self.db.get_messages(self.session_id, limit=60)
+        if len(msgs) < 4:
+            stream.write("[#fbbf24]Session is already short — nothing to compact.[/]")
+            self.is_busy = False; self.busy_stage = ""; return
+        transcript = "\n".join(f"{m['role'].upper()}: {m['content'][:600]}" for m in msgs)
+        prompt = [{"role": "system", "content": "Compress this conversation into key decisions, file edits, and open tasks (under 250 words)."}, {"role": "user", "content": transcript[:12000]}]
+        chunks = []
+        try:
+            async for tok in self.router.stream_chat(core, self.state, "planner", prompt):
+                chunks.append(tok)
+            summary = "".join(chunks).strip()
+            if summary:
+                new_sid = self.db.create_session(self.state.project_name, "Compacted session")
+                self.db.add_message(new_sid, "assistant", f"### Compacted Context\n{summary}")
+                self.session_id = new_sid
+                stream.clear()
+                stream.write("[#34d399]✓ Session compacted into fresh thread boundary.[/]")
+                stream.write(Markdown(summary))
+        except Exception as exc:
+            stream.write(f"[bold #f43f5e]✗ Compact failed:[/] {core.rx_escape(str(exc))}")
+        finally:
+            self.is_busy = False; self.busy_stage = ""; self.refresh_panels()
 
     @work(group="agent", exclusive=True, exit_on_error=False)
     async def _run_coding_turn(self, query: str) -> None:
@@ -781,6 +841,16 @@ class SolyNetGothicTUI(App):
                 tree.reload()
                 tree.root.expand()
             return
+        if cmd == "/repomap":
+            rm = build_repo_map(self.state.project_dir, budget_tokens=1024)
+            stream.write(Markdown(f"### ⸸ Repository Map (1,024-token PageRank)\n```text\n{rm or '(no code files found)'}\n```"))
+            return
+        if cmd == "/compact":
+            self.is_busy = True
+            self._busy_start = time.monotonic()
+            self.busy_stage = "compacting context..."
+            self._run_compact_turn()
+            return
         if cmd == "/help":
             stream.write(Markdown(
                 "### ⛧ SolyNet Commands & Shortcuts\n"
@@ -811,6 +881,10 @@ class SolyNetGothicTUI(App):
             self._run_stream_turn(text)
         elif self.state.mode in ("AUTO", "CODER"):
             self._run_coding_turn(text)
+        elif self.state.mode == "SEARCH":
+            self._run_search_turn(text)
+        elif self.state.mode == "SEARCH":
+            self._run_search_turn(text)
         else:
             self.run_worker(lambda: self._execute_query(text, pane_w), thread=True, group="agent", exclusive=True, exit_on_error=False)
 

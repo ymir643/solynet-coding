@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 from typing import Callable, Awaitable
 from tools import WorkspaceTools
+from context import build_repo_map, mask_old_observations
 
 FENCE = "`" * 3
 SYSTEM_PROMPT = (
@@ -17,7 +18,9 @@ SYSTEM_PROMPT = (
     'OR {"file_path": "rel/path", "old_string": "...", "new_string": "..."} for targeted edits on larger files.\n'
     '3. glob_files: {"pattern": "*.py"}\n'
     '4. grep_files: {"query": "regex"}\n'
-    '5. run_shell: {"command": "python3 script.py"}\n\n'
+    '5. run_shell: {"command": "python3 script.py"}\n'
+    '6. web_search: {"query": "search terms"}\n'
+    '7. fetch_url: {"url": "https://..."}\n\n'
     "Rules:\n"
     "- Read files before editing existing code.\n"
     "- Make surgical edits and verify your code works before giving your final answer.\n"
@@ -74,7 +77,9 @@ class CodingAgent:
         on_event: Callable[[str, dict], Awaitable[None]],
         max_steps: int = 8,
     ) -> str:
-        sys_msg = SYSTEM_PROMPT + load_agents_md(self.state.project_dir)
+        rmap = build_repo_map(self.state.project_dir, budget_tokens=1024)
+        rmap_blk = f"\n\n### Repository Map (PageRank Top Symbols)\n{rmap}" if rmap else ""
+        sys_msg = SYSTEM_PROMPT + load_agents_md(self.state.project_dir) + rmap_blk
         messages = [{"role": "system", "content": sys_msg}]
         for h in history[-8:]:
             messages.append({"role": h["role"], "content": h["content"][:4000]})
@@ -87,7 +92,8 @@ class CodingAgent:
         for step in range(1, max_steps + 1):
             await on_event("status", {"stage": f"coding · step {step}/{max_steps}"})
             chunks = []
-            async for tok in self.router.stream_chat(self.core, self.state, "coder", messages):
+            eff_msgs = mask_old_observations(messages, keep_last_turns=10)
+            async for tok in self.router.stream_chat(self.core, self.state, "coder", eff_msgs):
                 chunks.append(tok)
             raw = "".join(chunks).strip()
             calls = extract_tool_calls(raw)

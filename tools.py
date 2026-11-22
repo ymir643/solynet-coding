@@ -228,3 +228,19 @@ class WorkspaceTools:
             else:
                 logs.append(f"[tests OK]\n{out}")
         return passed, "\n".join(logs) if logs else "No automated checks triggered."
+
+    def web_search(self, **kw) -> dict:
+        from web import resilient_web_search
+        q = (kw.get("query") or "").strip()
+        if not q:
+            return {"ok": False, "output": "Missing query."}
+        res = resilient_web_search(q, max_results=int(kw.get("max_results", 5)))
+        return {"ok": res["ok"], "output": f"[provider: {res['provider']}]\n{res['output']}"}
+
+    def fetch_url(self, **kw) -> dict:
+        from web import fetch_page_markdown
+        u = (kw.get("url") or "").strip()
+        if not u.startswith(("http://", "https://")):
+            return {"ok": False, "output": "Provide a valid http(s) URL."}
+        res = fetch_page_markdown(u)
+        return {"ok": res["ok"], "output": f"[extractor: {res['source']}]\n{res['content']}"}
