@@ -59,6 +59,10 @@ class ChatStream(VerticalScroll):
     def clear(self) -> None:
         self.remove_children()
 
+    def write_user(self, text: str) -> None:
+        self.mount(Static(f"[bold #f4f4f5]{core.rx_escape(text)}[/]", classes="user-card"))
+        self.scroll_end(animate=False)
+
     def add_collapsible(self, title: str, body: str, lang: str = "") -> None:
         inner = MdWidget(f"```{lang}\n{body[:4000]}\n```", classes="chat-md") if lang else Static(core.rx_escape(body[:3500]), classes="chat-line")
         self.mount(Collapsible(inner, title=title, collapsed=True))
@@ -132,6 +136,68 @@ class SolyNetGothicTUI(App):
     PromptArea { background: #050507; color: #f4f4f5; border: tall #3f0d1b; height: 3; }
     .chat-line { margin: 0; padding: 0; }
     .chat-md { margin: 0 0 1 0; padding: 0; background: transparent; }
+
+    /* === SolyNet v4 UI Polish (Pass 1) === */
+    Screen { background: #09090d; color: #e4e4e7; }
+    #chat-stream {
+        background: #09090d;
+        padding: 1 2;
+        max-width: 112;
+        scrollbar-size: 1 1;
+        scrollbar-color: #272736;
+        scrollbar-color-hover: #f43f5e;
+        scrollbar-background: #09090d;
+    }
+    .user-card {
+        background: #13131c;
+        border-left: thick #f43f5e;
+        color: #f4f4f5;
+        padding: 1 2;
+        margin: 1 0;
+    }
+    .chat-md {
+        background: transparent;
+        margin: 0 0 1 0;
+        padding: 0 1;
+    }
+    .chat-line {
+        margin: 0 0 0 1;
+        color: #a1a1aa;
+    }
+    Collapsible {
+        background: #101017;
+        border: none;
+        border-left: thick #38bdf8;
+        margin: 0 0 1 0;
+        padding: 0 1;
+    }
+    CollapsibleTitle {
+        color: #cbd5e1;
+        padding: 0 1;
+    }
+    CollapsibleTitle:hover {
+        background: #181822;
+        color: #f4f4f5;
+    }
+    PromptArea {
+        background: #12121a;
+        border: round #272736;
+        padding: 0 1;
+    }
+    PromptArea:focus {
+        border: round #f43f5e;
+        background: #14141f;
+    }
+    #left-sidebar, #right-sidebar {
+        background: #0e0e15;
+        border: none;
+        border-right: solid #222230;
+    }
+    #right-sidebar {
+        border-right: none;
+        border-left: solid #222230;
+    }
+
     PromptArea:focus { border: tall #9f1239; }
     #input-dock.busy-a { border-top: heavy #f43f5e; background: #10080e; }
     #input-dock.busy-b { border-top: heavy #a78bfa; background: #0c0812; }
@@ -300,7 +366,7 @@ class SolyNetGothicTUI(App):
             stream.write(f"[#34d399]✓ Resumed session[/] [bold #c9a84c]{sid}[/] [dim]({len(msgs)} messages)[/]")
             for m in msgs:
                 if m["role"] == "user":
-                    stream.write(f"\n[bold #f43f5e]┃[/] [bold #ffffff]{core.rx_escape(m['content'])}[/]")
+                    stream.write_user(m["content"])
                 else:
                     stream.write(Markdown(m["content"]))
             self.query_one("#prompt-input", PromptArea).focus()

@@ -14,11 +14,11 @@ class ResumeSessionModal(ModalScreen[str]):
     BINDINGS = [Binding("escape", "cancel", "Close")]
     CSS = """
     ResumeSessionModal { align: center middle; background: rgba(0, 0, 0, 0.80); }
-    #res-box { width: 82; height: 78%; max-height: 30; background: #08080c; border: double #4c0519; padding: 1 2; }
+    #res-box { width: 82; height: 78%; max-height: 30; background: #0d0d14; border: round #4c0519; padding: 1 2; }
     #res-title { color: #c9a84c; text-style: bold; padding-bottom: 1; }
-    #res-search { background: #050507; color: #f4f4f5; border: solid #3f0d1b; margin-bottom: 1; }
-    #res-search:focus { border: solid #f43f5e; }
-    #res-list { height: 1fr; background: #050507; border: solid #1e1e26; }
+    #res-search { background: #12121b; color: #f4f4f5; border: round #272736; margin-bottom: 1; }
+    #res-search:focus { border: round #f43f5e; }
+    #res-list { height: 1fr; background: #101018; border: round #222230; }
     """
 
     def __init__(self, db):
@@ -69,10 +69,10 @@ class FileMentionModal(ModalScreen[str]):
     BINDINGS = [Binding("escape", "cancel", "Close")]
     CSS = """
     FileMentionModal { align: center middle; background: rgba(0, 0, 0, 0.80); }
-    #fm-box { width: 76; height: 75%; max-height: 28; background: #08080c; border: double #3f0d1b; padding: 1 2; }
+    #fm-box { width: 76; height: 75%; max-height: 28; background: #0d0d14; border: round #3f0d1b; padding: 1 2; }
     #fm-title { color: #38bdf8; text-style: bold; padding-bottom: 1; }
-    #fm-search { background: #050507; color: #f4f4f5; border: solid #27272a; margin-bottom: 1; }
-    #fm-list { height: 1fr; background: #050507; border: solid #1e1e26; }
+    #fm-search { background: #12121b; color: #f4f4f5; border: round #272736; margin-bottom: 1; }
+    #fm-list { height: 1fr; background: #101018; border: round #222230; }
     """
 
     def __init__(self, root_dir: Path):
@@ -168,7 +168,7 @@ class ApprovalModal(ModalScreen[tuple[str, str]]):
     ]
     CSS = """
     ApprovalModal { align: center middle; background: rgba(0, 0, 0, 0.82); }
-    #ap-box { width: 84; max-height: 82%; background: #08080c; border: double #9f1239; padding: 1 2; }
+    #ap-box { width: 84; max-height: 82%; background: #0d0d14; border: round #f43f5e; padding: 1 2; }
     #ap-title { color: #f43f5e; text-style: bold; padding-bottom: 1; }
     #ap-meta { color: #c9a84c; padding-bottom: 1; }
     #ap-prev { height: auto; max-height: 16; background: #050507; color: #e4e4e7; border: solid #27272a; padding: 1; overflow-y: auto; }
