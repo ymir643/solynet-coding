@@ -7,13 +7,15 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.widgets import Header, Footer, Static, DirectoryTree, Label, TextArea, Markdown as MdWidget
+from textual.widgets import Header, Footer, Static, DirectoryTree, Label, TextArea, Markdown as MdWidget, Collapsible
 from rich.text import Text
 from rich.markdown import Markdown
 import solynet as core
 from key_modal import KeyManagerModal
 from router import SmartRouter
 from db import SessionDB
+from agent import CodingAgent
+from tools import ShadowGit
 from ux_modals import ResumeSessionModal, FileMentionModal, SolyNetCommandProvider
 
 
@@ -52,6 +54,11 @@ class ChatStream(VerticalScroll):
 
     def clear(self) -> None:
         self.remove_children()
+
+    def add_collapsible(self, title: str, body: str, lang: str = "") -> None:
+        inner = MdWidget(f"```{lang}\n{body[:4000]}\n```", classes="chat-md") if lang else Static(core.rx_escape(body[:3500]), classes="chat-line")
+        self.mount(Collapsible(inner, title=title, collapsed=True))
+        self.scroll_end(animate=False)
 
     async def start_md_stream(self):
         md = MdWidget("", classes="chat-md")
@@ -333,6 +340,46 @@ class SolyNetGothicTUI(App):
         self.refresh_panels()
 
     @work(group="agent", exclusive=True, exit_on_error=False)
+    async def _run_coding_turn(self, query: str) -> None:
+        stream = self.query_one("#chat-stream", ChatStream)
+        self.db.add_message(self.session_id, "user", query)
+        hist = self.db.get_messages(self.session_id, limit=12)[:-1]
+        agent = CodingAgent(core, self.state, self.router, sandbox_mode=self.sandbox_mode)
+
+        async def on_evt(kind: str, data: dict) -> None:
+            if kind == "status":
+                self.busy_stage = data["stage"]
+            elif kind == "tool":
+                tname, res = data["tool"], data["result"]
+                if tname == "edit_file" and res.get("ok"):
+                    stream.add_collapsible(f"Edited {res['file']} (+{res['added']} / -{res['removed']}) · {res['mode']}", res["diff"], lang="diff")
+                else:
+                    icon = "✓" if res.get("ok") else "✗"
+                    stream.add_collapsible(f"{icon} {tname}({str(data['args'])[:45]})", res.get("output", ""))
+            elif kind == "verify":
+                icon = "✓" if data["passed"] else "✗"
+                stream.add_collapsible(f"{icon} Automated Verification Gate", data["report"])
+            elif kind == "doom":
+                stream.write(f"[bold #fbbf24]⚠ Doom-loop breaker halted repeated `{data['tool']}` calls.[/]")
+
+        try:
+            reply = await agent.run(query, hist, on_evt)
+            if reply:
+                stream.write(Markdown(reply))
+                self.db.add_message(self.session_id, "assistant", reply)
+                self.state.last_latency_ms = self.router.last_latency_ms
+                stream.write(f"[#71717a]── {self.router.last_provider}/{self.router.last_model} · {self.router.last_latency_ms}ms ──[/]")
+        except Exception as exc:
+            stream.write(f"\n[bold #f43f5e]✗ Agent error:[/] [#fca5a5]{core.rx_escape(str(exc))}[/]")
+        finally:
+            tree = self.query_one("#file-tree", GothicTree)
+            tree.reload()
+            tree.root.expand()
+            self.is_busy = False
+            self.busy_stage = ""
+            self.refresh_panels()
+
+    @work(group="agent", exclusive=True, exit_on_error=False)
     async def _run_stream_turn(self, query: str) -> None:
         stream = self.query_one("#chat-stream", ChatStream)
         self.db.add_message(self.session_id, "user", query)
@@ -427,6 +474,13 @@ class SolyNetGothicTUI(App):
                     stream.write(Markdown(n.get("synthesis", "")[:1500]))
             return
         if cmd == "/undo":
+            ok_sg, msg_sg = ShadowGit(self.state.project_dir).undo()
+            if ok_sg:
+                stream.write(f"[#34d399]✓ {core.rx_escape(msg_sg)}[/]")
+                tree = self.query_one("#file-tree", GothicTree)
+                tree.reload()
+                tree.root.expand()
+                return
             if hasattr(self.state, "restore_snapshot") and self.state.restore_snapshot():
                 stream.write("[#34d399]✓ Restored workspace from last snapshot.[/]")
                 tree = self.query_one("#file-tree", GothicTree)
@@ -716,6 +770,17 @@ class SolyNetGothicTUI(App):
             stream.write(f"[#34d399]✓ Permissions updated:[/] sandbox=[#38bdf8]{self.sandbox_mode}[/] · approval=[#a78bfa]{self.approval_policy}[/]")
             self.refresh_panels()
             return
+        if cmd == "/init":
+            ap = self.state.project_dir / "AGENTS.md"
+            if ap.exists():
+                stream.write("[#fbbf24]AGENTS.md already exists in this workspace.[/]")
+            else:
+                ap.write_text("# AGENTS.md\n\n## Build & Test\n- Run syntax check: `python3 -m py_compile <file>`\n- Run tests: `python3 -m unittest discover`\n\n## Conventions\n- Keep edits minimal and well-tested.\n", encoding="utf-8")
+                stream.write("[#34d399]✓ Scaffolded AGENTS.md in workspace root.[/]")
+                tree = self.query_one("#file-tree", GothicTree)
+                tree.reload()
+                tree.root.expand()
+            return
         if cmd == "/help":
             stream.write(Markdown(
                 "### ⛧ SolyNet Commands & Shortcuts\n"
@@ -744,6 +809,8 @@ class SolyNetGothicTUI(App):
         pane_w = max(64, (stream.size.width or 100) - 6)
         if self.state.mode == "PLAN":
             self._run_stream_turn(text)
+        elif self.state.mode in ("AUTO", "CODER"):
+            self._run_coding_turn(text)
         else:
             self.run_worker(lambda: self._execute_query(text, pane_w), thread=True, group="agent", exclusive=True, exit_on_error=False)
 
