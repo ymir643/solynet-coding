@@ -13,6 +13,8 @@ from rich.markdown import Markdown
 import solynet as core
 from key_modal import KeyManagerModal
 from router import SmartRouter
+from db import SessionDB
+from ux_modals import ResumeSessionModal, FileMentionModal, SolyNetCommandProvider
 
 
 def trunc(s: str, n: int = 22) -> str:
@@ -95,6 +97,7 @@ class PromptArea(TextArea):
 class SolyNetGothicTUI(App):
     TITLE = "⛧ solynet"
     SUB_TITLE = "obsidian workspace"
+    COMMANDS = App.COMMANDS | {SolyNetCommandProvider}
     CSS = """
     Screen { background: #050507; color: #e4e4e7; }
     Header { background: #08080c; color: #d4af37; border-bottom: double #3f0d1b; }
@@ -127,6 +130,8 @@ class SolyNetGothicTUI(App):
     BINDINGS = [
         Binding("f3", "toggle_left", "Sidebar"),
         Binding("f4", "toggle_right", "Session"),
+        Binding("ctrl+r", "open_resume", "Resume"),
+        Binding("ctrl+f", "open_file_picker", "Attach"),
         Binding("ctrl+o", "cycle_mode", "Mode"),
         Binding("ctrl+l", "clear_stream", "Clear"),
         Binding("escape", "cancel_agent", "Cancel"),
@@ -142,6 +147,11 @@ class SolyNetGothicTUI(App):
             pass
         self.modes = ["AUTO", "SEARCH", "PLAN", "CODER"]
         self.router = SmartRouter()
+        self.db = SessionDB()
+        self.db.import_legacy_json(self.state.project_name, self.state.project_dir / ".solynet_memory.json")
+        self.session_id = self.db.create_session(self.state.project_name)
+        self.sandbox_mode = "workspace-write"
+        self.approval_policy = "on-request"
         self.busy_stage = ""
         self.is_busy = False
         self._busy_start = 0.0
@@ -207,6 +217,8 @@ class SolyNetGothicTUI(App):
             pass
         self.refresh_panels()
         self.query_one("#file-tree", GothicTree).root.expand()
+        self.query_one("#left-sidebar").add_class("hidden")
+        self.query_one("#right-sidebar").add_class("hidden")
         self.query_one("#chat-stream", ChatStream).write(
             "[#f43f5e]⛧[/] [bold #f4f4f5]SolyNet ready.[/] [#71717a]Enter to send · Ctrl+J for newline · /help for commands.[/]"
         )
@@ -262,6 +274,43 @@ class SolyNetGothicTUI(App):
         visual = sum(max(1, (len(l) // w) + 1) for l in (ta.text.split("\n") or [""]))
         ta.styles.height = min(8, max(3, visual + 2))
 
+    def action_open_resume(self) -> None:
+        def _on_pick(sid: str) -> None:
+            if not sid:
+                return
+            self.session_id = sid
+            stream = self.query_one("#chat-stream", ChatStream)
+            stream.clear()
+            msgs = self.db.get_messages(sid, limit=40)
+            stream.write(f"[#34d399]✓ Resumed session[/] [bold #c9a84c]{sid}[/] [dim]({len(msgs)} messages)[/]")
+            for m in msgs:
+                if m["role"] == "user":
+                    stream.write(f"\n[bold #f43f5e]┃[/] [bold #ffffff]{core.rx_escape(m['content'])}[/]")
+                else:
+                    stream.write(Markdown(m["content"]))
+            self.query_one("#prompt-input", PromptArea).focus()
+        self.push_screen(ResumeSessionModal(self.db), _on_pick)
+
+    def action_open_file_picker(self) -> None:
+        def _on_file(rel: str) -> None:
+            ta = self.query_one("#prompt-input", PromptArea)
+            if rel:
+                ta.insert(f"@{rel} ")
+            ta.focus()
+        self.push_screen(FileMentionModal(self.state.project_dir), _on_file)
+
+    def _run_palette_action(self, action: str) -> None:
+        if action == "__toggle_left__":
+            self.action_toggle_left()
+        elif action == "__toggle_right__":
+            self.action_toggle_right()
+        elif action == "/resume":
+            self.action_open_resume()
+        elif action == "/mention":
+            self.action_open_file_picker()
+        else:
+            self.on_prompt_area_submitted(PromptArea.Submitted(action))
+
     def action_toggle_left(self) -> None:
         self.query_one("#left-sidebar").toggle_class("hidden")
 
@@ -286,7 +335,9 @@ class SolyNetGothicTUI(App):
     @work(group="agent", exclusive=True, exit_on_error=False)
     async def _run_stream_turn(self, query: str) -> None:
         stream = self.query_one("#chat-stream", ChatStream)
-        hist = self.state.read_memory().get("threads", {}).get(self.state.chat_thread, [])
+        self.db.add_message(self.session_id, "user", query)
+        db_hist = self.db.get_messages(self.session_id, limit=14)[:-1]
+        hist = [{"user": m["content"]} if m["role"] == "user" else {"result": m["content"]} for m in db_hist]
         msgs = [{"role": "system", "content": "You are SolyNet, a concise, accurate senior software engineer. Output clean Markdown."}]
         for h in hist[-6:]:
             if h.get("user"):
@@ -308,6 +359,7 @@ class SolyNetGothicTUI(App):
             full = "".join(chunks).strip()
             if full:
                 self.state.last_latency_ms = self.router.last_latency_ms
+                self.db.add_message(self.session_id, "assistant", full)
                 self.state.update_memory_atomic(lambda m: m.setdefault("threads", {}).setdefault(self.state.chat_thread, []).append({"user": query, "result": full}))
                 stream.write(f"[#71717a]── {self.router.last_provider}/{self.router.last_model} · {self.router.last_latency_ms}ms ──[/]")
             self.is_busy = False
@@ -329,7 +381,9 @@ class SolyNetGothicTUI(App):
     def on_prompt_area_submitted(self, event: PromptArea.Submitted) -> None:
         text = event.text
         stream = self.query_one("#chat-stream", ChatStream)
-        cmd = text.lower().strip()
+        _p = text.strip().split(maxsplit=1)
+        cmd = _p[0].lower() if _p else ""
+        arg = _p[1].strip() if len(_p) > 1 else ""
 
         if cmd in ("/exit", "/quit"):
             self.exit()
@@ -625,6 +679,42 @@ class SolyNetGothicTUI(App):
                     stream.write(f"  [{color}]{'✓' if r.status_code == 200 else '✗'} {prov:<11} HTTP {r.status_code} ({ms}ms)[/]")
                 except Exception as e:
                     stream.write(f"  [#f43f5e]✗ {prov:<11} {core.rx_escape(type(e).__name__)}[/]")
+            return
+        if cmd == "/resume":
+            self.action_open_resume()
+            return
+        if cmd == "/mention":
+            self.action_open_file_picker()
+            return
+        if cmd == "/new":
+            self.session_id = self.db.create_session(self.state.project_name)
+            stream.clear()
+            stream.write(f"[#34d399]✓ Started fresh session[/] [bold #c9a84c]{self.session_id}[/]")
+            return
+        if cmd == "/fork":
+            self.session_id = self.db.fork_session(self.session_id, self.state.project_name)
+            stream.write(f"[#a78bfa]⛧ Forked into new session[/] [bold #c9a84c]{self.session_id}[/]")
+            return
+        if cmd == "/rename":
+            parts = text.split(maxsplit=1)
+            if len(parts) < 2 or not parts[1].strip():
+                stream.write("[#fbbf24]Usage: /rename <new title>[/]")
+                return
+            self.db.rename_session(self.session_id, parts[1].strip())
+            stream.write(f"[#34d399]✓ Session renamed to:[/] {core.rx_escape(parts[1].strip())}")
+            return
+        if cmd == "/permissions":
+            parts = text.split()
+            if len(parts) == 1:
+                stream.write(f"[bold #c9a84c]Permissions:[/] sandbox=[#38bdf8]{self.sandbox_mode}[/] · approval=[#a78bfa]{self.approval_policy}[/]\n[dim]Usage: /permissions <read-only|workspace-write|danger-full-access> [untrusted|on-request|never][/]")
+                return
+            if parts[1] in ("read-only", "workspace-write", "danger-full-access"):
+                self.sandbox_mode = parts[1]
+                self.state.sandbox_locked = (self.sandbox_mode == "read-only")
+            if len(parts) >= 3 and parts[2] in ("untrusted", "on-request", "never"):
+                self.approval_policy = parts[2]
+            stream.write(f"[#34d399]✓ Permissions updated:[/] sandbox=[#38bdf8]{self.sandbox_mode}[/] · approval=[#a78bfa]{self.approval_policy}[/]")
+            self.refresh_panels()
             return
         if cmd == "/help":
             stream.write(Markdown(
