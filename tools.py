@@ -1,3 +1,4 @@
+import ast
 import difflib
 import hashlib
 import os
@@ -137,6 +138,7 @@ class WorkspaceTools:
         self.edited_files: list[str] = []
         self.file_ledger: dict[str, tuple[int, int, str]] = {}
         self.file_snapshots: dict[str, str] = {}
+        self._lsp = None
 
     def _record_read(self, rel: str, fp: Path, text: str) -> None:
         st = fp.stat()
@@ -215,12 +217,16 @@ class WorkspaceTools:
         self.shadow.checkpoint(f"pre-edit {rel}")
         self._atomic_write(fp, after)
         self._record_read(rel, fp, after)
+        lint_note = self._post_edit_ruff(rel, fp) if rel.endswith('.py') else ''
+        if lint_note:
+            after = fp.read_text('utf-8', 'replace')
+            self._record_read(rel, fp, after)
         if rel not in self.edited_files:
             self.edited_files.append(rel)
         diff = "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), fromfile=f"a/{rel}", tofile=f"b/{rel}", lineterm=""))
         added = sum(1 for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++"))
         removed = sum(1 for l in diff.splitlines() if l.startswith("-") and not l.startswith("---"))
-        return {"ok": True, "file": rel, "mode": mode, "added": added, "removed": removed, "diff": diff or "(no textual diff)", "output": f"Edited {rel} via {mode} (+{added}/-{removed})."}
+        return {"ok": True, "file": rel, "mode": mode, "added": added, "removed": removed, "diff": diff or "(no textual diff)", "output": f"Edited {rel} via {mode} (+{added}/-{removed})." + (f"\n{lint_note}" if lint_note else "")}
 
     def glob_files(self, **kw) -> dict:
         pat = kw.get("pattern") or "*"
@@ -271,15 +277,24 @@ class WorkspaceTools:
                 logs.append(f"[py_compile FAIL] {rel}:\n{(r.stderr or r.stdout).strip()}")
             else:
                 logs.append(f"[py_compile OK] {rel}")
-        test_files = [p for p in self.root.glob("test_*.py")] + list(self.root.glob("tests/test_*.py"))
-        if passed and test_files:
-            r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", str(self.root), "-p", "test_*.py"], cwd=str(self.root), capture_output=True, text=True, timeout=30)
-            out = ((r.stdout or "") + (r.stderr or "")).strip()[:2000]
-            if r.returncode != 0:
+        targets = []
+        for rel in py_files:
+            stem = Path(rel).stem
+            for cand in (self.root / f"test_{stem}.py", self.root / "tests" / f"test_{stem}.py"):
+                if cand.is_file() and str(cand) not in targets:
+                    targets.append(str(cand))
+        if not targets:
+            targets = [str(p) for p in list(self.root.glob("test_*.py")) + list(self.root.glob("tests/test_*.py"))]
+        if passed and targets:
+            r = subprocess.run([sys.executable, "-m", "pytest", "-q", "--tb=short", *targets], cwd=str(self.root), capture_output=True, text=True, timeout=30)
+            out = ((r.stdout or "") + (r.stderr or "")).strip()[:2500]
+            if r.returncode == 5:
+                logs.append(f"[pytest NO_TESTS_FOUND] No tests collected in {len(targets)} file(s).")
+            elif r.returncode != 0:
                 passed = False
-                logs.append(f"[tests FAIL]\n{out}")
+                logs.append(f"[pytest FAIL]\n{out}")
             else:
-                logs.append(f"[tests OK]\n{out}")
+                logs.append(f"[pytest OK]\n{out}")
         return passed, "\n".join(logs) if logs else "No automated checks triggered."
 
     def web_search(self, **kw) -> dict:
@@ -297,3 +312,87 @@ class WorkspaceTools:
             return {"ok": False, "output": "Provide a valid http(s) URL."}
         res = fetch_page_markdown(u)
         return {"ok": res["ok"], "output": f"[extractor: {res['source']}]\n{res['content']}"}
+
+    def _get_lsp(self):
+        if self._lsp is None:
+            from lsp import PythonLSPClient
+            self._lsp = PythonLSPClient(self.root)
+        return self._lsp
+
+    def _post_edit_ruff(self, rel: str, fp: Path) -> str:
+        import shutil
+        ruff = str(Path(sys.executable).parent / "ruff") if (Path(sys.executable).parent / "ruff").exists() else shutil.which("ruff")
+        if not ruff:
+            return ""
+        try:
+            subprocess.run([ruff, "check", "--fix", "--force-exclude", str(fp)], capture_output=True, text=True, timeout=10)
+            subprocess.run([ruff, "format", "--force-exclude", str(fp)], capture_output=True, text=True, timeout=10)
+            r = subprocess.run([ruff, "check", "--output-format", "json", str(fp)], capture_output=True, text=True, timeout=10)
+            import json as _json
+            issues = _json.loads(r.stdout or "[]")
+            if not issues:
+                return "[ruff OK]"
+            lines = [f"L{x.get('location',{}).get('row',0)} [{x.get('code','')}]: {x.get('message','')}" for x in issues[:10]]
+            return "[ruff remaining]\n" + "\n".join(lines)
+        except Exception:
+            return ""
+
+    def list_symbols(self, **kw) -> dict:
+        rel = kw.get("file_path") or kw.get("path") or ""
+        fp = self._safe(rel)
+        if not fp.is_file():
+            return {"ok": False, "output": f"File not found: {rel}"}
+        src = fp.read_text("utf-8", "replace")
+        try:
+            tree = ast.parse(src)
+        except SyntaxError as e:
+            return {"ok": False, "output": f"SyntaxError in {rel}: {e}"}
+        out = []
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                out.append(f"class {node.name} [L{node.lineno}-L{node.end_lineno}]")
+                for sub in node.body:
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        out.append(f"  def {sub.name}() [L{sub.lineno}-L{sub.end_lineno}]")
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                out.append(f"def {node.name}() [L{node.lineno}-L{node.end_lineno}]")
+        return {"ok": True, "output": "\n".join(out) or "(no top-level symbols)"}
+
+    def read_symbol(self, **kw) -> dict:
+        rel = kw.get("file_path") or kw.get("path") or ""
+        sym = (kw.get("symbol_name") or kw.get("symbol") or "").strip()
+        fp = self._safe(rel)
+        if not fp.is_file():
+            return {"ok": False, "output": f"File not found: {rel}"}
+        raw = fp.read_text("utf-8", "replace")
+        self._record_read(rel, fp, raw)
+        lines = raw.splitlines()
+        try:
+            tree = ast.parse(raw)
+        except SyntaxError as e:
+            return {"ok": False, "output": f"SyntaxError in {rel}: {e}"}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == sym:
+                s, e = node.lineno, node.end_lineno or node.lineno
+                body = "\n".join(f"{i:4d} | {lines[i - 1]}" for i in range(s, e + 1))
+                return {"ok": True, "output": f"{rel} :: {sym} [L{s}-L{e}]\n{body}"}
+        return {"ok": False, "output": f"Symbol '{sym}' not found in {rel}."}
+
+    def lsp_definition(self, **kw) -> dict:
+        fp = self._safe(kw.get("file_path") or kw.get("path") or "")
+        if not fp.is_file():
+            return {"ok": False, "output": "File not found."}
+        return {"ok": True, "output": self._get_lsp().definition(fp, int(kw.get("line", 1)), int(kw.get("column", 1)))}
+
+    def lsp_references(self, **kw) -> dict:
+        fp = self._safe(kw.get("file_path") or kw.get("path") or "")
+        if not fp.is_file():
+            return {"ok": False, "output": "File not found."}
+        return {"ok": True, "output": self._get_lsp().references(fp, int(kw.get("line", 1)), int(kw.get("column", 1)))}
+
+    def lsp_diagnostics(self, **kw) -> dict:
+        fp = self._safe(kw.get("file_path") or kw.get("path") or "")
+        if not fp.is_file():
+            return {"ok": False, "output": "File not found."}
+        diags = self._get_lsp().get_diagnostics(fp)
+        return {"ok": True, "output": "\n".join(diags) if diags else "(no LSP diagnostics)"}

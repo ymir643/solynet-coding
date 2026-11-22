@@ -11,6 +11,11 @@ ALLOWED_KEYS = {
     "run_shell": {"command", "timeout", "allow_net"},
     "web_search": {"query", "max_results"},
     "fetch_url": {"url"},
+    "list_symbols": {"file_path"},
+    "read_symbol": {"file_path", "symbol_name"},
+    "lsp_definition": {"file_path", "line", "column"},
+    "lsp_references": {"file_path", "line", "column"},
+    "lsp_diagnostics": {"file_path"},
 }
 
 def _fn(name: str, desc: str, props: dict, req: list[str]) -> dict:
@@ -27,6 +32,11 @@ TOOL_SCHEMAS = [
     _fn("run_shell", "Run a shell command inside the Bubblewrap sandbox.", {"command": {"type": "string"}, "timeout": {"type": "integer"}, "allow_net": {"type": "boolean"}}, ["command"]),
     _fn("web_search", "Search the live web for documentation or facts.", {"query": {"type": "string"}, "max_results": {"type": "integer"}}, ["query"]),
     _fn("fetch_url", "Fetch clean Markdown from an http(s) URL.", {"url": {"type": "string"}}, ["url"]),
+    _fn("list_symbols", "List classes and functions with line ranges in a Python file.", {"file_path": {"type": "string"}}, ["file_path"]),
+    _fn("read_symbol", "Read the exact source of a named class or function.", {"file_path": {"type": "string"}, "symbol_name": {"type": "string"}}, ["file_path", "symbol_name"]),
+    _fn("lsp_definition", "Go to definition via Python LSP.", {"file_path": {"type": "string"}, "line": {"type": "integer"}, "column": {"type": "integer"}}, ["file_path", "line"]),
+    _fn("lsp_references", "Find all references via Python LSP.", {"file_path": {"type": "string"}, "line": {"type": "integer"}, "column": {"type": "integer"}}, ["file_path", "line"]),
+    _fn("lsp_diagnostics", "Get Python LSP type diagnostics for a file.", {"file_path": {"type": "string"}}, ["file_path"]),
 ]
 
 
