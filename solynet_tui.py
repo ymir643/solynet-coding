@@ -59,7 +59,25 @@ class ChatStream(VerticalScroll):
     def clear(self) -> None:
         self.remove_children()
 
+    def show_welcome_rake(self, workspace: str) -> None:
+        for w in list(self.children):
+            w.remove()
+        rake = (
+            "[bold #f43f5e]⛧  W E L C O M E   R A K E[/]  [bold #c9a84c]v4[/]\n"
+            f"[#71717a]workspace: {core.rx_escape(workspace)}[/]\n\n"
+            "[#e4e4e7]Ctrl+P[/] [#71717a]Palette[/]   ·   "
+            "[#e4e4e7]Ctrl+R[/] [#71717a]Resume[/]   ·   "
+            "[#e4e4e7]Ctrl+F[/] [#71717a]Attach @file[/]   ·   "
+            "[#e4e4e7]F3/F4[/] [#71717a]Drawers[/]"
+        )
+        self.mount(Static(rake, id="welcome-rake"))
+
+    def clear_welcome_rake(self) -> None:
+        for w in self.query("#welcome-rake"):
+            w.remove()
+
     def write_user(self, text: str) -> None:
+        self.clear_welcome_rake()
         self.mount(Static(f"[bold #f4f4f5]{core.rx_escape(text)}[/]", classes="user-card"))
         self.scroll_end(animate=False)
 
@@ -69,6 +87,7 @@ class ChatStream(VerticalScroll):
         self.scroll_end(animate=False)
 
     async def start_md_stream(self):
+        self.clear_welcome_rake()
         md = MdWidget("", classes="chat-md")
         await self.mount(md)
         self.anchor()
@@ -136,6 +155,23 @@ class SolyNetGothicTUI(App):
     PromptArea { background: #050507; color: #f4f4f5; border: tall #3f0d1b; height: 3; }
     .chat-line { margin: 0; padding: 0; }
     .chat-md { margin: 0 0 1 0; padding: 0; background: transparent; }
+
+    
+    /* === SolyNet v4 UI Polish (Pass 2) === */
+    #welcome-rake {
+        background: #101018;
+        border: round #272736;
+        padding: 1 3;
+        margin: 2 0 1 0;
+        text-align: center;
+    }
+    #pill-status {
+        height: 1;
+        background: #0d0d14;
+        color: #94a3b8;
+        padding: 0 2;
+        margin: 0;
+    }
 
     /* === SolyNet v4 UI Polish (Pass 1) === */
     Screen { background: #09090d; color: #e4e4e7; }
@@ -249,7 +285,8 @@ class SolyNetGothicTUI(App):
                 yield ChatStream(id="chat-stream")
                 with Vertical(id="input-dock"):
                     yield Static(id="mode-bar")
-                    yield PromptArea(id="prompt-input")
+                    yield Static("", id="pill-status")
+                yield PromptArea(id="prompt-input")
             with Vertical(id="right-sidebar"):
                 yield Label("⛧ SESSION", classes="sec-amber")
                 yield Static(id="status-box")
@@ -300,6 +337,9 @@ class SolyNetGothicTUI(App):
         self.query_one("#file-tree", GothicTree).root.expand()
         self.query_one("#left-sidebar").add_class("hidden")
         self.query_one("#right-sidebar").add_class("hidden")
+        self.query_one("#chat-stream", ChatStream).show_welcome_rake(self.state.project_name)
+        self.set_interval(0.15, self._update_pill_bar)
+        self._update_pill_bar()
         self.query_one("#chat-stream", ChatStream).write(
             "[#f43f5e]⛧[/] [bold #f4f4f5]SolyNet ready.[/] [#71717a]Enter to send · Ctrl+J for newline · /help for commands.[/]"
         )
@@ -322,7 +362,34 @@ class SolyNetGothicTUI(App):
             f"[bold #f43f5e]⛧[/] [bold #f4f4f5]solynet[/] [#3f3f46]//[/] [bold {mc}]{m.lower()}[/]   [#38bdf8]~/{ws}[/]{pill}"
         )
 
+    _SPIN_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+    def _update_pill_bar(self) -> None:
+        try:
+            bar = self.query_one("#pill-status", Static)
+        except Exception:
+            return
+        mode_colors = {"AUTO": "#f43f5e", "CODER": "#38bdf8", "PLAN": "#c9a84c", "SEARCH": "#34d399"}
+        mc = mode_colors.get(self.state.mode, "#f43f5e")
+        effort = getattr(self.state, "effort", "medium")
+        sb_tag = "ro" if self.sandbox_mode == "read-only" else "rw"
+        parts = [
+            f"[bold {mc}]● {self.state.mode}[/]",
+            f"[#71717a]effort:[/] [#e4e4e7]{effort}[/]",
+            f"[#71717a]bwrap:[/] [#38bdf8]{sb_tag}[/]",
+        ]
+        if getattr(self.router, "last_prompt_tokens", 0) > 0:
+            pct = int(100 * self.router.last_cached_tokens / max(1, self.router.last_prompt_tokens))
+            parts.append(f"[#71717a]cache:[/] [#34d399]{pct}%[/]")
+        if self.is_busy:
+            self._spin_idx = (getattr(self, "_spin_idx", 0) + 1) % len(self._SPIN_FRAMES)
+            elapsed = time.monotonic() - getattr(self, "_busy_start", time.monotonic())
+            stage = self.busy_stage or "working"
+            parts.append(f"[bold #c9a84c]{self._SPIN_FRAMES[self._spin_idx]} {stage} ({elapsed:.1f}s)[/]")
+        bar.update("   [#272736]│[/]   ".join(parts))
+
     def refresh_panels(self) -> None:
+        self._update_pill_bar()
         m = self.state.mode
         p1 = "[#34d399]✓[/]" if m in ("PLAN", "CODER") else ("[#fbbf24]→[/]" if m == "SEARCH" else "[#a78bfa]✦[/]")
         p2 = "[#34d399]✓[/]" if m == "CODER" else ("[#fbbf24]→[/]" if m == "PLAN" else "[#a78bfa]✦[/]")
@@ -894,7 +961,7 @@ class SolyNetGothicTUI(App):
             return
         if cmd == "/new":
             self.session_id = self.db.create_session(self.state.project_name)
-            stream.clear()
+            stream.show_welcome_rake(self.state.project_name)
             stream.write(f"[#34d399]✓ Started fresh session[/] [bold #c9a84c]{self.session_id}[/]")
             return
         if cmd == "/fork":
