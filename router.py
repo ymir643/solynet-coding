@@ -104,8 +104,11 @@ def normalize_payload(provider: str, model_id: str, messages: list[dict], temp: 
         payload["reasoning_effort"] = lvl
     elif provider == "gemini":
         payload["reasoning_effort"] = lvl
+    for bad in ("logprobs", "logit_bias", "top_logprobs", "prompt_cache_key"):
+        payload.pop(bad, None)
     if tools:
-        payload["tools"] = tools
+        from tool_wire import sanitize_tools_for_provider
+        payload["tools"] = sanitize_tools_for_provider(tools, provider)
         payload["tool_choice"] = "auto"
         # Never send parallel_tool_calls to Cohere (HTTP 422)
     return payload
@@ -125,7 +128,7 @@ class SmartRouter:
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            limits = httpx.Limits(max_connections=40, max_keepalive_connections=20, keepalive_expiry=45.0)
+            limits = httpx.Limits(max_connections=200, max_keepalive_connections=40, keepalive_expiry=30.0)
             timeout = httpx.Timeout(connect=12.0, read=120.0, write=15.0, pool=15.0)
             self._client = httpx.AsyncClient(
                 http2=(self._transport is None),

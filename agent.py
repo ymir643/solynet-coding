@@ -152,7 +152,7 @@ class CodingAgent:
                 messages.append({
                     "role": "assistant",
                     "content": raw or None,
-                    "tool_calls": [{"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.args, sort_keys=True)}} for c in calls],
+                    "tool_calls": [{k: v for k, v in {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.args, sort_keys=True)}, "extra_content": getattr(c, "extra_content", None)}.items() if v is not None} for c in calls],
                 })
                 for c in calls:
                     r = results_map[c.id]

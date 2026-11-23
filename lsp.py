@@ -74,7 +74,7 @@ class PythonLSPClient:
         self._request("initialize", {
             "processId": None,
             "rootUri": self.root.as_uri(),
-            "capabilities": {"textDocument": {"publishDiagnostics": {}}},
+            "capabilities": {"general": {"positionEncodings": ["utf-8", "utf-16"]}, "textDocument": {"publishDiagnostics": {}}},
             "initializationOptions": {
                 "python": {"pythonPath": sys.executable},
                 "basedpyright": {"analysis": {"diagnosticMode": "openFilesOnly"}},
@@ -144,8 +144,12 @@ class PythonLSPClient:
     def close(self) -> None:
         if self.proc and self.proc.poll() is None:
             try:
+                self._request("shutdown", {})
                 self._send({"jsonrpc": "2.0", "method": "exit"})
-                self.proc.terminate()
+                self.proc.wait(timeout=2)
             except Exception:
-                pass
+                try:
+                    self.proc.terminate()
+                except Exception:
+                    pass
         self.proc = None

@@ -53,6 +53,7 @@ class ToolCall:
     id: str
     name: str
     args: dict
+    extra_content: dict | None = None
 
 
 def normalize_tool_args(name: str, raw: dict) -> dict:
@@ -98,7 +99,7 @@ class StreamingToolAssembler:
             if idx is not None and idx in self._idx_map:
                 cand = self._slots[self._idx_map[idx]]
                 if (tc_id and cand["id"] and tc_id != cand["id"]) or (not tc_id and name and cand["name"] and cand["args"].strip().endswith("}")):
-                    slot = {"id": "", "name": "", "args": ""}
+                    slot = {"id": "", "name": "", "args": "", "extra": None}
                     self._slots.append(slot)
                     self._idx_map[idx] = len(self._slots) - 1
                 else:
@@ -109,13 +110,15 @@ class StreamingToolAssembler:
                 elif not tc_id and not name and self._slots:
                     slot = self._slots[-1]
                 else:
-                    slot = {"id": "", "name": "", "args": ""}
+                    slot = {"id": "", "name": "", "args": "", "extra": None}
                     self._slots.append(slot)
             else:
-                slot = {"id": "", "name": "", "args": ""}
+                slot = {"id": "", "name": "", "args": "", "extra": None}
                 self._slots.append(slot)
                 self._idx_map[idx] = len(self._slots) - 1
 
+            if tc.get("extra_content") and not slot.get("extra"):
+                slot["extra"] = tc["extra_content"]
             if tc_id:
                 slot["id"] = tc_id
             if name:
@@ -141,7 +144,7 @@ class StreamingToolAssembler:
             for k, obj in enumerate(objs):
                 base_id = s["id"] or f"call_{i}_{name}"
                 cid = f"{base_id}_{k}" if len(objs) > 1 else base_id
-                calls.append(ToolCall(id=cid, name=name, args=normalize_tool_args(name, obj)))
+                calls.append(ToolCall(id=cid, name=name, args=normalize_tool_args(name, obj), extra_content=s.get("extra")))
         return calls
 
 
@@ -199,3 +202,16 @@ def partition_tool_calls(calls: list[ToolCall], is_safe_fn) -> list[tuple[bool, 
         else:
             batches.append((safe, [c]))
     return batches
+
+
+def sanitize_tools_for_provider(tools: list[dict] | None, provider: str) -> list[dict] | None:
+    if not tools or provider != "cohere":
+        return tools
+    bad_keys = {"allOf", "oneOf", "not", "minimum", "maximum", "minItems", "maxItems", "minLength", "maxLength"}
+    def _clean(obj):
+        if isinstance(obj, dict):
+            return {k: _clean(v) for k, v in obj.items() if k not in bad_keys}
+        if isinstance(obj, list):
+            return [_clean(x) for x in obj]
+        return obj
+    return _clean(tools)
