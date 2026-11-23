@@ -2,17 +2,19 @@
 import re
 import time
 from pathlib import Path
-from textual import events, work
+from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.widgets import Header, Footer, Static, DirectoryTree, Label, TextArea, Markdown as MdWidget, Collapsible
+from textual.widgets import Static, DirectoryTree, Label, TextArea, Markdown as MdWidget, Collapsible
 from rich.text import Text
 from rich.markdown import Markdown
 import solynet as core
 from key_modal import KeyManagerModal
 from router import SmartRouter
+from theme_gothic import CATHEDRAL_THEME, THEME_VARIABLE_DEFAULTS
+from composer_ux import CommandSuggestPopup, CathedralComposer
 from db import SessionDB
 from agent import CodingAgent
 from tools import ShadowGit
@@ -59,35 +61,55 @@ class ChatStream(VerticalScroll):
     def clear(self) -> None:
         self.remove_children()
 
-    def show_welcome_rake(self, workspace: str) -> None:
-        for w in list(self.children):
-            w.remove()
-        rake = (
-            "[bold #f43f5e]⛧  W E L C O M E   R A K E[/]  [bold #c9a84c]v4[/]\n"
-            f"[#71717a]workspace: {core.rx_escape(workspace)}[/]\n\n"
-            "[#e4e4e7]Ctrl+P[/] [#71717a]Palette[/]   ·   "
-            "[#e4e4e7]Ctrl+R[/] [#71717a]Resume[/]   ·   "
-            "[#e4e4e7]Ctrl+F[/] [#71717a]Attach @file[/]   ·   "
-            "[#e4e4e7]F3/F4[/] [#71717a]Drawers[/]"
+    def show_welcome_box(self, workspace: str, providers_n: int, skills_n: int, mem_n: int, mode: str, effort: str) -> None:
+        self.clear()
+        box = Horizontal(id="welcome-box")
+        box.border_title = " ⛧ SOLYNET CATHEDRAL · v4 "
+        box.border_subtitle = " /help · Ctrl+P Palette · Ctrl+R Resume "
+        left = Static(
+            "[bold #C8A253]   ╔══ ⛧ ══╗\n   ║ ✦ ⸸ ✦ ║\n   ╚═══╪═══╝[/]\n\n"
+            f"[#8C867E]mode[/]   [bold #E6DFD3]{mode}[/]\n"
+            f"[#8C867E]effort[/] [bold #C8A253]{effort}[/]\n"
+            f"[#8C867E]dir[/]    [#7AA2B8]{core.rx_escape(trunc(workspace, 18))}[/]",
+            id="welcome-left",
         )
-        self.mount(Static(rake, id="welcome-rake"))
+        right = Static(
+            "[bold #C8A253]Loaded Arsenal[/]\n"
+            f"[#6BA884]●[/] [#E6DFD3]{providers_n} free providers[/]  [#8C867E](circuit-guarded HTTP/2)[/]\n"
+            f"[#6BA884]●[/] [#E6DFD3]{skills_n} SKILL.md workflows[/]  [#8C867E](progressive disclosure)[/]\n"
+            f"[#6BA884]●[/] [#E6DFD3]{mem_n} project memories[/]  [#8C867E](SQLite WAL + FTS5)[/]\n\n"
+            "[bold #C8A253]Quick Keys[/]\n"
+            "[#E6DFD3]/[/] [#8C867E]commands[/]  ·  [#E6DFD3]@[/] [#8C867E]attach file[/]  ·  "
+            "[#E6DFD3]Ctrl+O[/] [#8C867E]expand[/]  ·  [#E6DFD3]F3/F4[/] [#8C867E]drawers[/]",
+            id="welcome-right",
+        )
+        self.mount(box)
+        box.mount(left)
+        box.mount(right)
 
-    def clear_welcome_rake(self) -> None:
-        for w in self.query("#welcome-rake"):
+    def clear_welcome_box(self) -> None:
+        for w in self.query("#welcome-box"):
             w.remove()
 
     def write_user(self, text: str) -> None:
-        self.clear_welcome_rake()
-        self.mount(Static(f"[bold #f4f4f5]{core.rx_escape(text)}[/]", classes="user-card"))
+        self.clear_welcome_box()
+        self.mount(Static(f"[bold #C8A253]❯[/] [bold #E6DFD3]{core.rx_escape(text)}[/]", classes="turn-user"))
+        self.scroll_end(animate=False)
+
+    def write_branch(self, title: str, detail: str = "", ok: bool = True) -> None:
+        dot = "[#6BA884]●[/]" if ok else "[#E14D5E]✕[/]"
+        sub = f"\n  [#5A555E]└[/] [#8C867E]{core.rx_escape(detail)}[/]" if detail else ""
+        self.mount(Static(f"{dot} [bold #E6DFD3]{core.rx_escape(title)}[/]{sub}", classes="branch-row"))
         self.scroll_end(animate=False)
 
     def add_collapsible(self, title: str, body: str, lang: str = "") -> None:
         inner = MdWidget(f"```{lang}\n{body[:4000]}\n```", classes="chat-md") if lang else Static(core.rx_escape(body[:3500]), classes="chat-line")
-        self.mount(Collapsible(inner, title=title, collapsed=True))
+        c = Collapsible(inner, title=f"● {title}", collapsed=True)
+        self.mount(c)
         self.scroll_end(animate=False)
 
     async def start_md_stream(self):
-        self.clear_welcome_rake()
+        self.clear_welcome_box()
         md = MdWidget("", classes="chat-md")
         await self.mount(md)
         self.anchor()
@@ -100,152 +122,80 @@ class GothicTree(DirectoryTree):
         return [p for p in paths if p.name not in skip]
 
 
-class PromptArea(TextArea):
-    class Submitted(Message):
-        def __init__(self, text: str) -> None:
-            super().__init__()
-            self.text = text
-
-    def on_mount(self) -> None:
-        self.soft_wrap = True
-        self.show_line_numbers = False
-
-    async def _on_key(self, event: events.Key) -> None:
-        if event.key == "enter":
-            event.prevent_default()
-            event.stop()
-            val = self.text.strip()
-            self.text = ""
-            self.styles.height = 3
-            if val:
-                self.post_message(self.Submitted(val))
-            return
-        if event.key in ("shift+enter", "ctrl+j"):
-            event.prevent_default()
-            event.stop()
-            self.insert("\n")
-            return
-        await super()._on_key(event)
+class PromptArea(CathedralComposer):
+    pass
 
 
 class SolyNetGothicTUI(App):
     TITLE = "⛧ solynet"
-    SUB_TITLE = "obsidian workspace"
+    SUB_TITLE = "cathedral v4"
     COMMANDS = App.COMMANDS | {SolyNetCommandProvider}
     CSS = """
-    Screen { background: #050507; color: #e4e4e7; }
-    Header { background: #08080c; color: #d4af37; border-bottom: double #3f0d1b; }
-    Footer { background: #08080c; color: #71717a; border-top: solid #3f0d1b; }
-    #workspace { height: 1fr; background: #050507; }
-    #left-sidebar { width: 28; background: #07070b; border-right: double #3f0d1b; padding: 1; }
+    Screen { background: $background; color: $foreground; layout: vertical; }
+    #workspace { height: 1fr; width: 100%; background: $background; }
+    #left-sidebar { width: 28; background: $surface; border-right: solid $border-iron; padding: 1; }
     #left-sidebar.hidden { display: none; }
-    #right-sidebar { width: 26; background: #07070b; border-left: double #3f0d1b; padding: 1; }
+    #right-sidebar { width: 28; background: $surface; border-left: solid $border-iron; padding: 1; }
     #right-sidebar.hidden { display: none; }
-    .sec-violet { color: #c9a84c; text-style: bold; padding-bottom: 1; }
-    .sec-cyan   { color: #c9a84c; text-style: bold; padding-bottom: 1; }
-    .sec-amber  { color: #c9a84c; text-style: bold; padding-bottom: 1; }
-    .sec-rose   { color: #e11d48; text-style: bold; padding-bottom: 1; }
-    #plan-box { height: auto; margin-bottom: 1; padding-bottom: 1; border-bottom: solid #2a0a14; color: #d4d4d8; }
-    GothicTree { background: #08080c; color: #cbd5e1; height: 1fr; }
-    #center-pane { width: 1fr; background: #050507; padding: 0 1; }
-    #topbar-info { height: auto; padding: 1 1; border-bottom: double #3f0d1b; color: #a1a1aa; }
-    #chat-stream { height: 1fr; background: #050507; color: #f4f4f5; padding: 1 2; scrollbar-color: #881337 #08080c; }
-    #input-dock { height: auto; background: #07070b; border-top: double #4c0519; padding: 0 1; }
-    #mode-bar { height: 1; color: #71717a; padding: 0 1; }
-    PromptArea { background: #050507; color: #f4f4f5; border: tall #3f0d1b; height: 3; }
-    .chat-line { margin: 0; padding: 0; }
-    .chat-md { margin: 0 0 1 0; padding: 0; background: transparent; }
+    .sec-violet, .sec-cyan, .sec-amber { color: $primary; text-style: bold; padding-bottom: 1; }
+    .sec-rose { color: $error; text-style: bold; padding-bottom: 1; }
+    #plan-box { height: auto; margin-bottom: 1; padding-bottom: 1; border-bottom: solid $border-iron; color: $foreground; }
+    GothicTree { background: $surface; color: $foreground; height: 1fr; }
 
-    
-    /* === SolyNet v4 UI Polish (Pass 2) === */
-    #welcome-rake {
-        background: #101018;
-        border: round #272736;
-        padding: 1 3;
-        margin: 2 0 1 0;
-        text-align: center;
-    }
-    #pill-status {
-        height: 1;
-        background: #0d0d14;
-        color: #94a3b8;
-        padding: 0 2;
-        margin: 0;
-    }
-
-    /* === SolyNet v4 UI Polish (Pass 1) === */
-    Screen { background: #09090d; color: #e4e4e7; }
+    #center-pane { width: 1fr; height: 1fr; align: center top; background: $background; padding: 0 2; }
     #chat-stream {
-        background: #09090d;
-        padding: 1 2;
-        max-width: 112;
-        scrollbar-size: 1 1;
-        scrollbar-color: #272736;
-        scrollbar-color-hover: #f43f5e;
-        scrollbar-background: #09090d;
+        width: 100%; max-width: 110; height: 1fr;
+        background: $background; color: $foreground; padding: 1 1;
+        scrollbar-size: 1 1; scrollbar-color: $border-iron;
+        scrollbar-color-hover: $primary; scrollbar-background: $background;
     }
-    .user-card {
-        background: #13131c;
-        border-left: thick #f43f5e;
-        color: #f4f4f5;
-        padding: 1 2;
-        margin: 1 0;
+    #welcome-box {
+        width: 100%; height: auto; background: $surface;
+        border: heavy $border-wax; border-title-color: $primary; border-title-style: bold;
+        border-subtitle-color: $text-muted; border-subtitle-style: italic;
+        padding: 1 2; margin: 1 0 1 0;
     }
-    .chat-md {
-        background: transparent;
-        margin: 0 0 1 0;
-        padding: 0 1;
-    }
-    .chat-line {
-        margin: 0 0 0 1;
-        color: #a1a1aa;
-    }
-    Collapsible {
-        background: #101017;
-        border: none;
-        border-left: thick #38bdf8;
-        margin: 0 0 1 0;
-        padding: 0 1;
-    }
-    CollapsibleTitle {
-        color: #cbd5e1;
-        padding: 0 1;
-    }
-    CollapsibleTitle:hover {
-        background: #181822;
-        color: #f4f4f5;
-    }
-    PromptArea {
-        background: #12121a;
-        border: round #272736;
-        padding: 0 1;
-    }
-    PromptArea:focus {
-        border: round #f43f5e;
-        background: #14141f;
-    }
-    #left-sidebar, #right-sidebar {
-        background: #0e0e15;
-        border: none;
-        border-right: solid #222230;
-    }
-    #right-sidebar {
-        border-right: none;
-        border-left: solid #222230;
-    }
+    #welcome-left { width: 24; border-right: solid $border-iron; padding-right: 2; color: $foreground; }
+    #welcome-right { width: 1fr; padding-left: 2; color: $foreground; }
 
-    PromptArea:focus { border: tall #9f1239; }
-    #input-dock.busy-a { border-top: heavy #f43f5e; background: #10080e; }
-    #input-dock.busy-b { border-top: heavy #a78bfa; background: #0c0812; }
-    PromptArea.busy-a { border: tall #f43f5e; }
-    PromptArea.busy-b { border: tall #a78bfa; }
+    .turn-user { background: $surface; border-left: thick $secondary; color: $foreground; padding: 1 2; margin: 1 0; }
+    .chat-md { background: transparent; margin: 0 0 1 0; padding: 0 1; }
+    .chat-line { margin: 0 0 0 1; color: $text-muted; }
+    .branch-row { margin: 0 0 0 1; color: $foreground; }
+
+    Collapsible { background: $surface; border: none; border-left: tall $border-wax; margin: 0 0 1 1; padding: 0 1; }
+    CollapsibleTitle { color: $foreground; padding: 0 1; }
+    CollapsibleTitle:hover { background: $panel; color: $primary; }
+
+    #cmd-popup {
+        display: none; width: 100%; max-width: 110; height: auto; max-height: 11;
+        background: $panel; border: round $border-wax; margin: 0; padding: 0 1;
+    }
+    #composer-row {
+        width: 100%; max-width: 110; height: auto; min-height: 3; max-height: 10;
+        background: $surface; border: heavy $border-iron;
+        border-title-color: $primary; border-title-style: bold;
+        border-subtitle-color: $text-muted; border-subtitle-style: italic;
+        padding: 0 1; margin: 0 0 1 0;
+    }
+    #composer-row:focus-within { border: heavy $secondary; }
+    #composer-row.effort-high:focus-within { border: heavy $primary; }
+    #composer-row.busy-pulse { border: heavy $primary; }
+    #prompt-sigil { width: 2; color: $primary; text-style: bold; padding-top: 0; }
+    PromptArea { width: 1fr; height: 1; min-height: 1; max-height: 7; background: transparent; border: none; color: $foreground; padding: 0; }
+
+    #statusline {
+        dock: bottom; height: 1; width: 100%;
+        background: $surface; color: $text-muted; border-top: solid $border-iron; padding: 0 2;
+    }
     """
     BINDINGS = [
-        Binding("f3", "toggle_left", "Sidebar"),
+        Binding("f3", "toggle_left", "Files"),
         Binding("f4", "toggle_right", "Session"),
         Binding("ctrl+r", "open_resume", "Resume"),
         Binding("ctrl+f", "open_file_picker", "Attach"),
-        Binding("ctrl+o", "cycle_mode", "Mode"),
+        Binding("ctrl+o", "toggle_expand", "Expand"),
+        Binding("shift+tab", "cycle_mode", "Mode"),
         Binding("ctrl+l", "clear_stream", "Clear"),
         Binding("escape", "cancel_agent", "Cancel"),
         Binding("ctrl+d", "quit", "Quit"),
@@ -271,9 +221,12 @@ class SolyNetGothicTUI(App):
         self._busy_start = 0.0
         self._spin_idx = 0
         self._spin_frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+        self._all_expanded = False
+
+    def get_theme_variable_defaults(self) -> dict[str, str]:
+        return dict(THEME_VARIABLE_DEFAULTS)
 
     def compose(self) -> ComposeResult:
-        yield Header(show_clock=True)
         with Horizontal(id="workspace"):
             with Vertical(id="left-sidebar"):
                 yield Label("☩ PLAN", classes="sec-violet")
@@ -281,146 +234,121 @@ class SolyNetGothicTUI(App):
                 yield Label("⸸ FILES", classes="sec-cyan")
                 yield GothicTree(str(self.state.project_dir), id="file-tree")
             with Vertical(id="center-pane"):
-                yield Static(id="topbar-info")
                 yield ChatStream(id="chat-stream")
-                with Vertical(id="input-dock"):
-                    yield Static(id="mode-bar")
-                    yield Static("", id="pill-status")
-                yield PromptArea(id="prompt-input")
+                yield CommandSuggestPopup(id="cmd-popup")
+                with Horizontal(id="composer-row"):
+                    yield Label("❯ ", id="prompt-sigil")
+                    yield PromptArea(id="prompt-input")
             with Vertical(id="right-sidebar"):
                 yield Label("⛧ SESSION", classes="sec-amber")
                 yield Static(id="status-box")
-                yield Label("\n▼ Engines", classes="sec-rose")
+                yield Label("\n▼ ENGINES", classes="sec-rose")
                 yield Static(id="models-box")
-        yield Footer()
-
-    def _tick_busy_dock(self) -> None:
-        try:
-            dock = self.query_one("#input-dock")
-            inp = self.query_one("#prompt-input", PromptArea)
-            bar = self.query_one("#mode-bar", Static)
-        except Exception:
-            return
-        if self.is_busy:
-            self._spin_idx = (self._spin_idx + 1) % len(self._spin_frames)
-            frame = self._spin_frames[self._spin_idx]
-            elapsed = max(0.0, time.monotonic() - self._busy_start)
-            phase_a = (self._spin_idx // 4) % 2 == 0
-            dock.set_class(phase_a, "busy-a")
-            dock.set_class(not phase_a, "busy-b")
-            inp.set_class(phase_a, "busy-a")
-            inp.set_class(not phase_a, "busy-b")
-            stage = core.rx_escape(self.busy_stage or "working...")
-            bar.update(f"[bold #f43f5e]{frame}[/] [bold #a78bfa]{self.state.mode}[/] [dim]·[/] [#e4e4e7]{stage}[/] [dim]·[/] [bold #38bdf8]{elapsed:.1f}s[/]")
-        else:
-            if dock.has_class("busy-a") or dock.has_class("busy-b"):
-                dock.remove_class("busy-a", "busy-b")
-                inp.remove_class("busy-a", "busy-b")
-                if hasattr(self, "refresh_panels"):
-                    self.refresh_panels()
+        yield Static("", id="statusline")
 
     async def on_unmount(self) -> None:
         await self.router.aclose()
 
-    def on_mount(self) -> None:
-        self.set_interval(0.12, self._tick_busy_dock)
+    def _sync_composer_chrome(self) -> None:
         try:
-            stream = self.query_one("#chat-stream", ChatStream)
-            stream.write(
-                "[#4c0519]╔══════════════[/] [bold #c9a84c]⛧ SOLYNET ⛧[/] [#4c0519]══════════════╗[/]\n"
-                "[#4c0519]║[/]   [#a1a1aa]obsidian terminal · 5-provider engine[/]   [#4c0519]║[/]\n"
-                "[#4c0519]╚═════════════════════════════════════════╝[/]\n"
-            )
-        except Exception:
-            pass
-        self.refresh_panels()
-        self.query_one("#file-tree", GothicTree).root.expand()
-        self.query_one("#left-sidebar").add_class("hidden")
-        self.query_one("#right-sidebar").add_class("hidden")
-        self.query_one("#chat-stream", ChatStream).show_welcome_rake(self.state.project_name)
-        self.set_interval(0.15, self._update_pill_bar)
-        self._update_pill_bar()
-        self.query_one("#chat-stream", ChatStream).write(
-            "[#f43f5e]⛧[/] [bold #f4f4f5]SolyNet ready.[/] [#71717a]Enter to send · Ctrl+J for newline · /help for commands.[/]"
-        )
-        self.set_interval(0.2, self._tick_spinner)
-        self.query_one("#prompt-input", PromptArea).focus()
-
-    def _tick_spinner(self) -> None:
-        if self.is_busy:
-            self._spin_idx = (self._spin_idx + 1) % len(self._spin_frames)
-            self._update_topbar()
-
-    def _update_topbar(self) -> None:
-        m = self.state.mode
-        ws = self.state.project_name if self.state.project_name != "default_project" else "global"
-        mc = {"AUTO": "#a78bfa", "SEARCH": "#38bdf8", "PLAN": "#fbbf24", "CODER": "#34d399"}.get(m, "#f43f5e")
-        el = int(time.monotonic() - self._busy_start) if self.is_busy else 0
-        t_str = f"{el // 60:02d}:{el % 60:02d}"
-        pill = f"  [#fbbf24]{self._spin_frames[self._spin_idx]} {self.busy_stage} [#e4e4e7]{t_str}[/][/]" if self.is_busy else "  [#34d399]● ready[/]"
-        self.query_one("#topbar-info", Static).update(
-            f"[bold #f43f5e]⛧[/] [bold #f4f4f5]solynet[/] [#3f3f46]//[/] [bold {mc}]{m.lower()}[/]   [#38bdf8]~/{ws}[/]{pill}"
-        )
-
-    _SPIN_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-
-    def _update_pill_bar(self) -> None:
-        try:
-            bar = self.query_one("#pill-status", Static)
+            row = self.query_one("#composer-row")
         except Exception:
             return
-        mode_colors = {"AUTO": "#f43f5e", "CODER": "#38bdf8", "PLAN": "#c9a84c", "SEARCH": "#34d399"}
-        mc = mode_colors.get(self.state.mode, "#f43f5e")
         effort = getattr(self.state, "effort", "medium")
-        sb_tag = "ro" if self.sandbox_mode == "read-only" else "rw"
+        row.set_class(effort == "high", "effort-high")
+        row.set_class(self.is_busy, "busy-pulse")
+        row.border_title = f" ⛧ {self.state.mode} · {effort.upper()} "
+        row.border_subtitle = " Esc cancel · working… " if self.is_busy else " Enter send · Ctrl+J newline · / cmd · @ file "
+
+    def _update_statusline(self) -> None:
+        try:
+            bar = self.query_one("#statusline", Static)
+        except Exception:
+            return
+        mc = {"AUTO": "#E14D5E", "CODER": "#7AA2B8", "PLAN": "#C8A253", "SEARCH": "#6BA884"}.get(self.state.mode, "#C8A253")
+        effort = getattr(self.state, "effort", "medium")
+        sb = "ro" if self.sandbox_mode == "read-only" else "rw"
+        model_tag = f"{self.router.last_provider}/{trunc(self.router.last_model, 18)}" if self.router.last_model else "ready"
         parts = [
-            f"[bold {mc}]● {self.state.mode}[/]",
-            f"[#71717a]effort:[/] [#e4e4e7]{effort}[/]",
-            f"[#71717a]bwrap:[/] [#38bdf8]{sb_tag}[/]",
+            f"[bold {mc}]⛧ {self.state.mode}[/]",
+            f"[#E6DFD3]{model_tag}[/]",
+            f"[#8C867E]effort:[/] [#C8A253]{effort}[/]",
+            f"[#8C867E]bwrap:[/] [#7AA2B8]{sb}[/]",
         ]
         if getattr(self.router, "last_prompt_tokens", 0) > 0:
             pct = int(100 * self.router.last_cached_tokens / max(1, self.router.last_prompt_tokens))
-            parts.append(f"[#71717a]cache:[/] [#34d399]{pct}%[/]")
+            cc = "#6BA884" if pct >= 60 else "#D99B4E"
+            parts.append(f"[#8C867E]cache:[/] [{cc}]{pct}%[/]")
         if self.is_busy:
-            self._spin_idx = (getattr(self, "_spin_idx", 0) + 1) % len(self._SPIN_FRAMES)
-            elapsed = time.monotonic() - getattr(self, "_busy_start", time.monotonic())
-            stage = self.busy_stage or "working"
-            parts.append(f"[bold #c9a84c]{self._SPIN_FRAMES[self._spin_idx]} {stage} ({elapsed:.1f}s)[/]")
-        bar.update("   [#272736]│[/]   ".join(parts))
+            self._spin_idx = (self._spin_idx + 1) % len(self._spin_frames)
+            elapsed = max(0.0, time.monotonic() - self._busy_start)
+            stage = core.rx_escape(self.busy_stage or "working")
+            parts.append(f"[bold #C8A253]{self._spin_frames[self._spin_idx]} {stage} ({elapsed:.1f}s)[/]")
+        else:
+            parts.append("[#8C867E]Ctrl+P Palette · Ctrl+R Resume · Ctrl+O Expand[/]")
+        bar.update("  [#272329]│[/]  ".join(parts))
+
+    def _tick_busy(self) -> None:
+        self._sync_composer_chrome()
+        self._update_statusline()
+
+    def on_mount(self) -> None:
+        self.register_theme(CATHEDRAL_THEME)
+        self.theme = "solynet-cathedral"
+        self.query_one("#file-tree", GothicTree).root.expand()
+        self.query_one("#left-sidebar").add_class("hidden")
+        self.query_one("#right-sidebar").add_class("hidden")
+        from skills import discover_skills
+        prov_n = sum(1 for pr in ("nvidia", "groq", "gemini", "cohere", "cloudflare") if core.get_provider_creds(self.state, pr)[0])
+        sk_n = len(discover_skills(self.state.project_dir))
+        mem_n = len(self.db.search_memories(self.state.project_name, "", limit=50))
+        self.call_after_refresh(lambda: self.query_one("#chat-stream", ChatStream).show_welcome_box(self.state.project_name, prov_n, sk_n, mem_n, self.state.mode, getattr(self.state, "effort", "medium")))
+        self.set_interval(0.15, self._tick_busy)
+        self.refresh_panels()
+        self.query_one("#prompt-input", PromptArea).focus()
 
     def refresh_panels(self) -> None:
-        self._update_pill_bar()
-        m = self.state.mode
-        p1 = "[#34d399]✓[/]" if m in ("PLAN", "CODER") else ("[#fbbf24]→[/]" if m == "SEARCH" else "[#a78bfa]✦[/]")
-        p2 = "[#34d399]✓[/]" if m == "CODER" else ("[#fbbf24]→[/]" if m == "PLAN" else "[#a78bfa]✦[/]")
-        p3 = "[#fbbf24]→[/]" if m == "CODER" else ("[#a78bfa]✦[/]" if m == "AUTO" else "[#52525b]·[/]")
-        self.query_one("#plan-box", Static).update(f"{p1} Web recon\n{p2} Architecture\n{p3} Code & verify")
-        turns = len(self.state.read_memory().get("threads", {}).get(self.state.chat_thread, []))
-        ws = self.state.project_name if self.state.project_name != "default_project" else "global"
-        mc = {"AUTO": "#a78bfa", "SEARCH": "#38bdf8", "PLAN": "#fbbf24", "CODER": "#34d399"}.get(m, "#f43f5e")
-        self._update_topbar()
-        self.query_one("#status-box", Static).update(
-            f"[#71717a]Mode   :[/] [bold {mc}]{m}[/]\n"
-            f"[#71717a]Vault  :[/] [#38bdf8]{trunc(ws, 14)}[/]\n"
-            f"[#71717a]Thread :[/] [#e4e4e7]#{trunc(self.state.chat_thread, 13)}[/]\n"
-            f"[#71717a]Turns  :[/] [#34d399]{turns}[/]\n"
-            f"[#71717a]RPM    :[/] [#fbbf24]{self.state.current_rpm()}/40[/]"
-        )
-        mp = trunc(core.MODELS["planner"]["candidates"][0].split("/")[-1])
-        ms = trunc(core.MODELS["search"]["candidates"][0].split("/")[-1])
-        mc_n = trunc(core.MODELS["coder"]["candidates"][0].split("/")[-1])
-        self.query_one("#models-box", Static).update(
-            f"[#a78bfa]Plan[/]\n[#cbd5e1]{mp}[/]\n\n[#38bdf8]Search[/]\n[#cbd5e1]{ms}[/]\n\n[#34d399]Coder[/]\n[#cbd5e1]{mc_n}[/]"
-        )
-        self.query_one("#mode-bar", Static).update(
-            f"[bold {mc}]⸸ {m}[/]  [#27272a]│[/]  [#38bdf8]/search[/] [#fbbf24]/plan[/] [#34d399]/coder[/] [#a78bfa]/auto[/] [#a1a1aa]/help[/]  [#27272a]│[/]  [#71717a]Enter send · Ctrl+J newline[/]"
-        )
+        self._sync_composer_chrome()
+        self._update_statusline()
+        try:
+            self.query_one("#plan-box", Static).update(f"[#8C867E]Workspace:[/] [#E6DFD3]{core.rx_escape(self.state.project_name)}[/]\n[#8C867E]Session:[/] [#C8A253]{self.session_id}[/]")
+            self.query_one("#status-box", Static).update(
+                f"Mode: [bold #C8A253]{self.state.mode}[/]\n"
+                f"Effort: [#E6DFD3]{getattr(self.state, 'effort', 'medium')}[/]\n"
+                f"Sandbox: [#7AA2B8]{self.sandbox_mode}[/]\n"
+                f"Approval: [#8C867E]{self.approval_policy}[/]"
+            )
+            breakers = self.router.status_summary()
+            eng = "\n".join(f"• {r.upper()}: {trunc(c['candidates'][0], 20)}" for r, c in core.MODELS.items())
+            if breakers:
+                eng += "\n\n" + "\n".join(f"{k}: {v}" for k, v in breakers.items())
+            self.query_one("#models-box", Static).update(eng)
+        except Exception:
+            pass
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         ta = event.text_area
-        w = max(24, (ta.size.width or 70) - 4)
+        w = max(24, (ta.size.width or 70) - 2)
         visual = sum(max(1, (len(l) // w) + 1) for l in (ta.text.split("\n") or [""]))
-        ta.styles.height = min(8, max(3, visual + 2))
+        ta.styles.height = min(7, max(1, visual))
+        try:
+            popup = self.query_one("#cmd-popup", CommandSuggestPopup)
+        except Exception:
+            return
+        val = ta.text
+        if val.startswith("/") and " " not in val and "\n" not in val:
+            popup.show_commands(val)
+        else:
+            m = re.search(r"@([A-Za-z0-9_./-]*)$", val)
+            if m and not val.endswith(" "):
+                popup.show_files(self.state.project_dir, m.group(1))
+            else:
+                popup.hide()
+
+    def action_toggle_expand(self) -> None:
+        self._all_expanded = not self._all_expanded
+        for c in self.query_one("#chat-stream", ChatStream).query(Collapsible):
+            c.collapsed = not self._all_expanded
 
     def action_open_resume(self) -> None:
         def _on_pick(sid: str) -> None:
@@ -527,7 +455,7 @@ class SolyNetGothicTUI(App):
             if full:
                 self.db.add_message(self.session_id, "assistant", full)
                 self.state.last_latency_ms = self.router.last_latency_ms
-                stream.write(f"[#71717a]── {self.router.last_provider}/{self.router.last_model} · {self.router.last_latency_ms}ms ──[/]")
+                stream.write(f"[#8C867E]✻ Turn took {self.router.last_latency_ms/1000:.1f}s · {self.router.last_provider}/{self.router.last_model}[/]")
             self.is_busy = False
             self.busy_stage = ""
             self.refresh_panels()
@@ -587,7 +515,7 @@ class SolyNetGothicTUI(App):
                 stream.write(Markdown(reply))
                 self.db.add_message(self.session_id, "assistant", reply)
                 self.state.last_latency_ms = self.router.last_latency_ms
-                stream.write(f"[#71717a]── {self.router.last_provider}/{self.router.last_model} · {self.router.last_latency_ms}ms ──[/]")
+                stream.write(f"[#8C867E]✻ Turn took {self.router.last_latency_ms/1000:.1f}s · {self.router.last_provider}/{self.router.last_model}[/]")
         except Exception as exc:
             stream.write(f"\n[bold #f43f5e]✗ Agent error:[/] [#fca5a5]{core.rx_escape(str(exc))}[/]")
         finally:
@@ -627,7 +555,7 @@ class SolyNetGothicTUI(App):
                 self.state.last_latency_ms = self.router.last_latency_ms
                 self.db.add_message(self.session_id, "assistant", full)
                 self.state.update_memory_atomic(lambda m: m.setdefault("threads", {}).setdefault(self.state.chat_thread, []).append({"user": query, "result": full}))
-                stream.write(f"[#71717a]── {self.router.last_provider}/{self.router.last_model} · {self.router.last_latency_ms}ms ──[/]")
+                stream.write(f"[#8C867E]✻ Turn took {self.router.last_latency_ms/1000:.1f}s · {self.router.last_provider}/{self.router.last_model}[/]")
             self.is_busy = False
             self.busy_stage = ""
             self.refresh_panels()
@@ -644,6 +572,7 @@ class SolyNetGothicTUI(App):
         except Exception as exc:
             stream.write(f"[bold #f43f5e]┃ Error:[/] {exc}")
 
+    @on(CathedralComposer.Submitted)
     def on_prompt_area_submitted(self, event: PromptArea.Submitted) -> None:
         text = event.text
         stream = self.query_one("#chat-stream", ChatStream)
@@ -1047,6 +976,14 @@ class SolyNetGothicTUI(App):
                 lines = [f"[bold #c9a84c]⛧ Available Skills ({len(sk)})[/]"] + [f"  • [bold]{s.name}[/]: {core.rx_escape(s.description)}" for s in sk.values()]
                 stream.write("\n".join(lines))
             return
+        if cmd == "/raw":
+            msgs = self.db.get_messages(self.session_id, limit=40)
+            if not msgs:
+                stream.write("[#8C867E]No messages in current session.[/]")
+                return
+            plain = "\n\n".join(f"{'USER' if m['role']=='user' else 'SOLYNET'}:\n{m['content']}" for m in msgs)
+            stream.add_collapsible(f"Raw Plaintext Transcript ({len(msgs)} messages)", plain)
+            return
         if cmd == "/help":
             stream.write(Markdown(
                 "### ⛧ SolyNet Commands & Shortcuts\n"
@@ -1067,7 +1004,7 @@ class SolyNetGothicTUI(App):
             stream.write("[#fbbf24]⟳ Wait for the current task to finish.[/]")
             return
 
-        stream.write(f"\n[bold #f43f5e]┃[/] [bold #ffffff]{core.rx_escape(text)}[/]")
+        stream.write_user(text)
         self.is_busy = True
         self._busy_start = time.monotonic()
         self.busy_stage = "routing agents..."

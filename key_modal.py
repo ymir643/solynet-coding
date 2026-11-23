@@ -12,8 +12,8 @@ class KeyManagerModal(ModalScreen[str]):
     BINDINGS = [Binding("escape", "cancel", "Close"), Binding("ctrl+s", "save_keys", "Save")]
     CSS = """
     KeyManagerModal { align: center middle; background: rgba(0, 0, 0, 0.78); }
-    #key-box { width: 74; height: 85%; max-height: 32; background: #08080c; border: tall #9f1239; padding: 1 2; }
-    #key-title { color: #f43f5e; text-style: bold; }
+    #key-box { width: 74; height: 85%; max-height: 32; background: #101016; border: round #5C1924; padding: 1 2; }
+    #key-title { color: #C8A253; text-style: bold; }
     #key-sub { color: #71717a; padding-bottom: 1; }
     #key-list { height: 1fr; }
     .key-row { height: 3; align: left middle; }
