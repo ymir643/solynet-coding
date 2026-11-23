@@ -13,3 +13,4 @@ __pycache__/
 .prompt_history
 .solynet*
 workspaces/
+.rpm_ledger.json
