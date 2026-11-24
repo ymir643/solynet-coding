@@ -1,16 +1,19 @@
-# Secrets & API keys (NEVER commit)
-.providers.json
+
 *config*.json
 .env
 *.key
-
-# Virtualenv & Python cache
-.venv/
-__pycache__/
-*.pyc
-
 # Local history, memory & workspaces
 .prompt_history
-.solynet*
-workspaces/
+.providers.json
+*.pyc
+__pycache__/
+*.py[cod]
 .rpm_ledger.json
+# Runtime state, caches & local artifacts
+# Secrets & API keys (NEVER commit)
+.solynet*
+.solynet_shadow_git/
+.solynet_snapshots/
+.venv/
+# Virtualenv & Python cache
+workspaces/
