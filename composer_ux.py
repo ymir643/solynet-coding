@@ -60,7 +60,7 @@ class CommandSuggestPopup(OptionList):
             self.display = False
             return
         for key, desc in rows:
-            self.add_option(Option(f"[bold #C8A253]{key:<18}[/] [#8C867E]{desc}[/]", id=key))
+            self.add_option(Option(f"[bold #E4DFD7]{key:<18}[/] [#71717A]{desc}[/]", id=key))
         self.highlighted = 0
         self.display = True
 

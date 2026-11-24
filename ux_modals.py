@@ -14,11 +14,11 @@ class ResumeSessionModal(ModalScreen[str]):
     BINDINGS = [Binding("escape", "cancel", "Close")]
     CSS = """
     ResumeSessionModal { align: center middle; background: rgba(0, 0, 0, 0.80); }
-    #res-box { width: 82; height: 78%; max-height: 30; background: #0d0d14; border: round #4c0519; padding: 1 2; }
-    #res-title { color: #c9a84c; text-style: bold; padding-bottom: 1; }
-    #res-search { background: #12121b; color: #f4f4f5; border: round #272736; margin-bottom: 1; }
-    #res-search:focus { border: round #f43f5e; }
-    #res-list { height: 1fr; background: #101018; border: round #222230; }
+    #res-box { width: 82; height: 78%; max-height: 30; background: #0E0E13; border: solid #24242D; padding: 1 2; }
+    #res-title { color: #E4DFD7; text-style: bold; padding-bottom: 1; }
+    #res-search { background: #14141B; color: #f4f4f5; border: solid #24242D; margin-bottom: 1; }
+    #res-search:focus { border: solid #881337; }
+    #res-list { height: 1fr; background: #0B0B10; border: solid #24242D; }
     """
 
     def __init__(self, db):
@@ -27,7 +27,7 @@ class ResumeSessionModal(ModalScreen[str]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="res-box"):
-            yield Label("⛧ Resume Session (FTS5 Search · Enter to load · Esc to cancel)", id="res-title")
+            yield Label("Resume Session (FTS5 Search · Enter to load · Esc to cancel)", id="res-title")
             yield Input(placeholder="Filter by title or message text...", id="res-search")
             yield OptionList(id="res-list")
 
@@ -69,10 +69,10 @@ class FileMentionModal(ModalScreen[str]):
     BINDINGS = [Binding("escape", "cancel", "Close")]
     CSS = """
     FileMentionModal { align: center middle; background: rgba(0, 0, 0, 0.80); }
-    #fm-box { width: 76; height: 75%; max-height: 28; background: #0d0d14; border: round #3f0d1b; padding: 1 2; }
-    #fm-title { color: #38bdf8; text-style: bold; padding-bottom: 1; }
-    #fm-search { background: #12121b; color: #f4f4f5; border: round #272736; margin-bottom: 1; }
-    #fm-list { height: 1fr; background: #101018; border: round #222230; }
+    #fm-box { width: 76; height: 75%; max-height: 28; background: #0E0E13; border: solid #24242D; padding: 1 2; }
+    #fm-title { color: #8BA4B4; text-style: bold; padding-bottom: 1; }
+    #fm-search { background: #14141B; color: #f4f4f5; border: solid #24242D; margin-bottom: 1; }
+    #fm-list { height: 1fr; background: #0B0B10; border: solid #24242D; }
     """
 
     def __init__(self, root_dir: Path):
@@ -82,7 +82,7 @@ class FileMentionModal(ModalScreen[str]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="fm-box"):
-            yield Label("⸸ Attach Workspace File (@mention · Enter to insert · Esc to close)", id="fm-title")
+            yield Label("Attach Workspace File (@mention · Enter to insert · Esc to close)", id="fm-title")
             yield Input(placeholder="Type filename to filter...", id="fm-search")
             yield OptionList(id="fm-list")
 
@@ -168,9 +168,9 @@ class ApprovalModal(ModalScreen[tuple[str, str]]):
     ]
     CSS = """
     ApprovalModal { align: center middle; background: rgba(0, 0, 0, 0.82); }
-    #ap-box { width: 84; max-height: 82%; background: #0d0d14; border: round #f43f5e; padding: 1 2; }
-    #ap-title { color: #f43f5e; text-style: bold; padding-bottom: 1; }
-    #ap-meta { color: #c9a84c; padding-bottom: 1; }
+    #ap-box { width: 84; max-height: 82%; background: #0E0E13; border: solid #881337; padding: 1 2; }
+    #ap-title { color: #E11D48; text-style: bold; padding-bottom: 1; }
+    #ap-meta { color: #E4DFD7; padding-bottom: 1; }
     #ap-prev { height: auto; max-height: 16; background: #050507; color: #e4e4e7; border: solid #27272a; padding: 1; overflow-y: auto; }
     #ap-hint { color: #94a3b8; padding-top: 1; }
     """
@@ -184,7 +184,7 @@ class ApprovalModal(ModalScreen[tuple[str, str]]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="ap-box"):
-            yield Label(f"⛧ Approval Required · {self.tool_name}", id="ap-title")
+            yield Label(f"Approval Required · {self.tool_name}", id="ap-title")
             yield Label(self.summary, id="ap-meta")
             yield Label(self.preview, id="ap-prev")
             yield Label("[y] Allow Once   ·   [a] Allow Session Rule   ·   [n / Esc] Deny", id="ap-hint")

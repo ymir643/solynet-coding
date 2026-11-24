@@ -63,53 +63,33 @@ class ChatStream(VerticalScroll):
 
     def show_welcome_box(self, workspace: str, providers_n: int, skills_n: int, mem_n: int, mode: str, effort: str) -> None:
         self.clear()
-        box = Horizontal(id="welcome-box")
-        box.border_title = " ⛧ SOLYNET CATHEDRAL · v4 "
-        box.border_subtitle = " /help · Ctrl+P Palette · Ctrl+R Resume "
-        left = Static(
-            "[bold #C8A253]   ╔══ ⛧ ══╗\n   ║ ✦ ⸸ ✦ ║\n   ╚═══╪═══╝[/]\n\n"
-            f"[#8C867E]mode[/]   [bold #E6DFD3]{mode}[/]\n"
-            f"[#8C867E]effort[/] [bold #C8A253]{effort}[/]\n"
-            f"[#8C867E]dir[/]    [#7AA2B8]{core.rx_escape(trunc(workspace, 18))}[/]",
-            id="welcome-left",
+        hdr = (
+            f"[bold #E4DFD7]solynet[/] [#71717A]v4[/]   [#52525B]·[/]   "
+            f"[#8BA4B4]{core.rx_escape(workspace)}[/]   [#52525B]·[/]   "
+            f"[#71717A]{mode.lower()} ({effort})[/]\n"
+            f"[#52525B]  {providers_n} providers · {skills_n} skills · {mem_n} memories · bwrap · / commands · @ files[/]"
         )
-        right = Static(
-            "[bold #C8A253]Loaded Arsenal[/]\n"
-            f"[#6BA884]●[/] [#E6DFD3]{providers_n} free providers[/]  [#8C867E](circuit-guarded HTTP/2)[/]\n"
-            f"[#6BA884]●[/] [#E6DFD3]{skills_n} SKILL.md workflows[/]  [#8C867E](progressive disclosure)[/]\n"
-            f"[#6BA884]●[/] [#E6DFD3]{mem_n} project memories[/]  [#8C867E](SQLite WAL + FTS5)[/]\n\n"
-            "[bold #C8A253]Quick Keys[/]\n"
-            "[#E6DFD3]/[/] [#8C867E]commands[/]  ·  [#E6DFD3]@[/] [#8C867E]attach file[/]  ·  "
-            "[#E6DFD3]Ctrl+O[/] [#8C867E]expand[/]  ·  [#E6DFD3]F3/F4[/] [#8C867E]drawers[/]",
-            id="welcome-right",
-        )
-        self.mount(box)
-        box.mount(left)
-        box.mount(right)
+        self.mount(Static(hdr, id="welcome-header"))
 
     def clear_welcome_box(self) -> None:
-        for w in self.query("#welcome-box"):
-            w.remove()
+        pass
 
     def write_user(self, text: str) -> None:
-        self.clear_welcome_box()
-        self.mount(Static(f"[bold #C8A253]❯[/] [bold #E6DFD3]{core.rx_escape(text)}[/]", classes="turn-user"))
+        self.mount(Static(f"[bold #BE123C]❯[/] [bold #E4DFD7]{core.rx_escape(text)}[/]", classes="turn-user"))
         self.scroll_end(animate=False)
 
     def write_branch(self, title: str, detail: str = "", ok: bool = True) -> None:
-        dot = "[#6BA884]●[/]" if ok else "[#E14D5E]✕[/]"
-        sub = f"\n  [#5A555E]└[/] [#8C867E]{core.rx_escape(detail)}[/]" if detail else ""
-        self.mount(Static(f"{dot} [bold #E6DFD3]{core.rx_escape(title)}[/]{sub}", classes="branch-row"))
+        dot = "[#6BA884]●[/]" if ok else "[#E11D48]✕[/]"
+        sub = f"\n  [#52525B]⎿[/] [#71717A]{core.rx_escape(detail)}[/]" if detail else ""
+        self.mount(Static(f"{dot} [bold #E4DFD7]{core.rx_escape(title)}[/]{sub}", classes="branch-row"))
         self.scroll_end(animate=False)
 
     def add_collapsible(self, title: str, body: str, lang: str = "") -> None:
         inner = MdWidget(f"```{lang}\n{body[:4000]}\n```", classes="chat-md") if lang else Static(core.rx_escape(body[:3500]), classes="chat-line")
-        c = Collapsible(inner, title=f"● {title}", collapsed=True)
-        self.mount(c)
+        self.mount(Collapsible(inner, title=f"● {title}", collapsed=True))
         self.scroll_end(animate=False)
 
     async def start_md_stream(self):
-        self.clear_welcome_box()
         md = MdWidget("", classes="chat-md")
         await self.mount(md)
         self.anchor()
@@ -127,8 +107,8 @@ class PromptArea(CathedralComposer):
 
 
 class SolyNetGothicTUI(App):
-    TITLE = "⛧ solynet"
-    SUB_TITLE = "cathedral v4"
+    TITLE = "solynet"
+    SUB_TITLE = "v4"
     COMMANDS = App.COMMANDS | {SolyNetCommandProvider}
     CSS = """
     Screen { background: $background; color: $foreground; layout: vertical; }
@@ -137,56 +117,47 @@ class SolyNetGothicTUI(App):
     #left-sidebar.hidden { display: none; }
     #right-sidebar { width: 28; background: $surface; border-left: solid $border-iron; padding: 1; }
     #right-sidebar.hidden { display: none; }
-    .sec-violet, .sec-cyan, .sec-amber { color: $primary; text-style: bold; padding-bottom: 1; }
-    .sec-rose { color: $error; text-style: bold; padding-bottom: 1; }
-    #plan-box { height: auto; margin-bottom: 1; padding-bottom: 1; border-bottom: solid $border-iron; color: $foreground; }
+    .sec-violet, .sec-cyan, .sec-amber { color: $foreground; text-style: bold; padding-bottom: 1; }
+    .sec-rose { color: $primary; text-style: bold; padding-bottom: 1; }
+    #plan-box { height: auto; margin-bottom: 1; padding-bottom: 1; border-bottom: solid $border-iron; color: $text-muted; }
     GothicTree { background: $surface; color: $foreground; height: 1fr; }
 
-    #center-pane { width: 1fr; height: 1fr; align: center top; background: $background; padding: 0 2; }
+    #center-pane { width: 1fr; height: 1fr; background: $background; padding: 0; }
     #chat-stream {
-        width: 100%; max-width: 110; height: 1fr;
-        background: $background; color: $foreground; padding: 1 1;
+        width: 100%; height: 1fr;
+        background: $background; color: $foreground; padding: 1 3;
         scrollbar-size: 1 1; scrollbar-color: $border-iron;
         scrollbar-color-hover: $primary; scrollbar-background: $background;
     }
-    #welcome-box {
-        width: 100%; height: auto; background: $surface;
-        border: heavy $border-wax; border-title-color: $primary; border-title-style: bold;
-        border-subtitle-color: $text-muted; border-subtitle-style: italic;
-        padding: 1 2; margin: 1 0 1 0;
-    }
-    #welcome-left { width: 24; border-right: solid $border-iron; padding-right: 2; color: $foreground; }
-    #welcome-right { width: 1fr; padding-left: 2; color: $foreground; }
+    #welcome-header { width: 100%; padding: 0 0 1 0; color: $text-muted; }
 
-    .turn-user { background: $surface; border-left: thick $secondary; color: $foreground; padding: 1 2; margin: 1 0; }
+    .turn-user { background: $surface; color: $foreground; padding: 1 2; margin: 1 0; }
     .chat-md { background: transparent; margin: 0 0 1 0; padding: 0 1; }
     .chat-line { margin: 0 0 0 1; color: $text-muted; }
-    .branch-row { margin: 0 0 0 1; color: $foreground; }
+    .branch-row { margin: 0 0 1 1; color: $foreground; }
 
-    Collapsible { background: $surface; border: none; border-left: tall $border-wax; margin: 0 0 1 1; padding: 0 1; }
-    CollapsibleTitle { color: $foreground; padding: 0 1; }
-    CollapsibleTitle:hover { background: $panel; color: $primary; }
+    Collapsible { background: transparent; border: none; border-left: solid $border-iron; margin: 0 0 1 1; padding: 0 1; }
+    CollapsibleTitle { color: $text-muted; padding: 0 1; }
+    CollapsibleTitle:hover { background: $surface; color: $foreground; }
 
     #cmd-popup {
-        display: none; width: 100%; max-width: 110; height: auto; max-height: 11;
-        background: $panel; border: round $border-wax; margin: 0; padding: 0 1;
+        display: none; width: 100%; height: auto; max-height: 10;
+        background: $panel; border-top: solid $border-iron; padding: 0 2; margin: 0;
     }
     #composer-row {
-        width: 100%; max-width: 110; height: auto; min-height: 3; max-height: 10;
-        background: $surface; border: heavy $border-iron;
-        border-title-color: $primary; border-title-style: bold;
-        border-subtitle-color: $text-muted; border-subtitle-style: italic;
-        padding: 0 1; margin: 0 0 1 0;
+        width: 100%; height: auto; min-height: 3; max-height: 9;
+        background: $background;
+        border-top: solid $border-iron; border-bottom: solid $border-iron;
+        padding: 0 2; margin: 0;
     }
-    #composer-row:focus-within { border: heavy $secondary; }
-    #composer-row.effort-high:focus-within { border: heavy $primary; }
-    #composer-row.busy-pulse { border: heavy $primary; }
-    #prompt-sigil { width: 2; color: $primary; text-style: bold; padding-top: 0; }
+    #composer-row:focus-within { border-top: solid $border-crimson; border-bottom: solid $border-crimson; }
+    #composer-row.effort-high:focus-within { border-top: solid $warning; border-bottom: solid $warning; }
+    #prompt-sigil { width: 2; color: $primary; text-style: bold; }
     PromptArea { width: 1fr; height: 1; min-height: 1; max-height: 7; background: transparent; border: none; color: $foreground; padding: 0; }
 
     #statusline {
         dock: bottom; height: 1; width: 100%;
-        background: $surface; color: $text-muted; border-top: solid $border-iron; padding: 0 2;
+        background: $background; color: $text-muted; padding: 0 2;
     }
     """
     BINDINGS = [
@@ -229,9 +200,9 @@ class SolyNetGothicTUI(App):
     def compose(self) -> ComposeResult:
         with Horizontal(id="workspace"):
             with Vertical(id="left-sidebar"):
-                yield Label("☩ PLAN", classes="sec-violet")
+                yield Label("WORKSPACE", classes="sec-violet")
                 yield Static(id="plan-box")
-                yield Label("⸸ FILES", classes="sec-cyan")
+                yield Label("FILES", classes="sec-cyan")
                 yield GothicTree(str(self.state.project_dir), id="file-tree")
             with Vertical(id="center-pane"):
                 yield ChatStream(id="chat-stream")
@@ -240,9 +211,9 @@ class SolyNetGothicTUI(App):
                     yield Label("❯ ", id="prompt-sigil")
                     yield PromptArea(id="prompt-input")
             with Vertical(id="right-sidebar"):
-                yield Label("⛧ SESSION", classes="sec-amber")
+                yield Label("SESSION", classes="sec-amber")
                 yield Static(id="status-box")
-                yield Label("\n▼ ENGINES", classes="sec-rose")
+                yield Label("\nROUTERS", classes="sec-rose")
                 yield Static(id="models-box")
         yield Static("", id="statusline")
 
@@ -256,37 +227,31 @@ class SolyNetGothicTUI(App):
             return
         effort = getattr(self.state, "effort", "medium")
         row.set_class(effort == "high", "effort-high")
-        row.set_class(self.is_busy, "busy-pulse")
-        row.border_title = f" ⛧ {self.state.mode} · {effort.upper()} "
-        row.border_subtitle = " Esc cancel · working… " if self.is_busy else " Enter send · Ctrl+J newline · / cmd · @ file "
 
     def _update_statusline(self) -> None:
         try:
             bar = self.query_one("#statusline", Static)
         except Exception:
             return
-        mc = {"AUTO": "#E14D5E", "CODER": "#7AA2B8", "PLAN": "#C8A253", "SEARCH": "#6BA884"}.get(self.state.mode, "#C8A253")
         effort = getattr(self.state, "effort", "medium")
         sb = "ro" if self.sandbox_mode == "read-only" else "rw"
         model_tag = f"{self.router.last_provider}/{trunc(self.router.last_model, 18)}" if self.router.last_model else "ready"
-        parts = [
-            f"[bold {mc}]⛧ {self.state.mode}[/]",
-            f"[#E6DFD3]{model_tag}[/]",
-            f"[#8C867E]effort:[/] [#C8A253]{effort}[/]",
-            f"[#8C867E]bwrap:[/] [#7AA2B8]{sb}[/]",
-        ]
-        if getattr(self.router, "last_prompt_tokens", 0) > 0:
-            pct = int(100 * self.router.last_cached_tokens / max(1, self.router.last_prompt_tokens))
-            cc = "#6BA884" if pct >= 60 else "#D99B4E"
-            parts.append(f"[#8C867E]cache:[/] [{cc}]{pct}%[/]")
         if self.is_busy:
             self._spin_idx = (self._spin_idx + 1) % len(self._spin_frames)
             elapsed = max(0.0, time.monotonic() - self._busy_start)
             stage = core.rx_escape(self.busy_stage or "working")
-            parts.append(f"[bold #C8A253]{self._spin_frames[self._spin_idx]} {stage} ({elapsed:.1f}s)[/]")
-        else:
-            parts.append("[#8C867E]Ctrl+P Palette · Ctrl+R Resume · Ctrl+O Expand[/]")
-        bar.update("  [#272329]│[/]  ".join(parts))
+            bar.update(f"[bold #BE123C]{self._spin_frames[self._spin_idx]}[/] [#E4DFD7]{stage}[/] [#71717A]({elapsed:.1f}s · esc to interrupt)[/]")
+            return
+        cache_seg = ""
+        if getattr(self.router, "last_prompt_tokens", 0) > 0:
+            pct = int(100 * self.router.last_cached_tokens / max(1, self.router.last_prompt_tokens))
+            cc = "#6BA884" if pct >= 60 else "#D4A054"
+            cache_seg = f"  [#52525B]·[/]  [{cc}]cache {pct}%[/]"
+        bar.update(
+            f"[bold #BE123C]●[/] [#E4DFD7]{self.state.mode}[/]  [#52525B]·[/]  [#71717A]{model_tag}[/]  [#52525B]·[/]  "
+            f"[#71717A]effort {effort}[/]  [#52525B]·[/]  [#71717A]bwrap:{sb}[/]{cache_seg}"
+            f"     [#52525B]/ cmd · @ file · ctrl+r chats · ctrl+o expand[/]"
+        )
 
     def _tick_busy(self) -> None:
         self._sync_composer_chrome()
@@ -311,17 +276,11 @@ class SolyNetGothicTUI(App):
         self._sync_composer_chrome()
         self._update_statusline()
         try:
-            self.query_one("#plan-box", Static).update(f"[#8C867E]Workspace:[/] [#E6DFD3]{core.rx_escape(self.state.project_name)}[/]\n[#8C867E]Session:[/] [#C8A253]{self.session_id}[/]")
+            self.query_one("#plan-box", Static).update(f"{core.rx_escape(self.state.project_name)}\n[dim]{self.session_id}[/]")
             self.query_one("#status-box", Static).update(
-                f"Mode: [bold #C8A253]{self.state.mode}[/]\n"
-                f"Effort: [#E6DFD3]{getattr(self.state, 'effort', 'medium')}[/]\n"
-                f"Sandbox: [#7AA2B8]{self.sandbox_mode}[/]\n"
-                f"Approval: [#8C867E]{self.approval_policy}[/]"
+                f"Mode: {self.state.mode}\nEffort: {getattr(self.state, 'effort', 'medium')}\nSandbox: {self.sandbox_mode}\nPolicy: {self.approval_policy}"
             )
-            breakers = self.router.status_summary()
             eng = "\n".join(f"• {r.upper()}: {trunc(c['candidates'][0], 20)}" for r, c in core.MODELS.items())
-            if breakers:
-                eng += "\n\n" + "\n".join(f"{k}: {v}" for k, v in breakers.items())
             self.query_one("#models-box", Static).update(eng)
         except Exception:
             pass
@@ -358,7 +317,7 @@ class SolyNetGothicTUI(App):
             stream = self.query_one("#chat-stream", ChatStream)
             stream.clear()
             msgs = self.db.get_messages(sid, limit=40)
-            stream.write(f"[#34d399]✓ Resumed session[/] [bold #c9a84c]{sid}[/] [dim]({len(msgs)} messages)[/]")
+            stream.write(f"[#34d399]✓ Resumed session[/] [bold #E4DFD7]{sid}[/] [dim]({len(msgs)} messages)[/]")
             for m in msgs:
                 if m["role"] == "user":
                     stream.write_user(m["content"])
@@ -448,7 +407,7 @@ class SolyNetGothicTUI(App):
                 self.busy_stage = f"search · {self.router.last_provider}"
                 await md_stream.write(tok)
         except Exception as exc:
-            stream.write(f"\n[bold #f43f5e]✗ Search error:[/] [#fca5a5]{core.rx_escape(str(exc))}[/]")
+            stream.write(f"\n[bold #BE123C]✗ Search error:[/] [#fca5a5]{core.rx_escape(str(exc))}[/]")
         finally:
             await md_stream.stop()
             full = "".join(chunks).strip()
@@ -482,7 +441,7 @@ class SolyNetGothicTUI(App):
                 stream.write("[#34d399]✓ Session compacted into fresh thread boundary.[/]")
                 stream.write(Markdown(summary))
         except Exception as exc:
-            stream.write(f"[bold #f43f5e]✗ Compact failed:[/] {core.rx_escape(str(exc))}")
+            stream.write(f"[bold #BE123C]✗ Compact failed:[/] {core.rx_escape(str(exc))}")
         finally:
             self.is_busy = False; self.busy_stage = ""; self.refresh_panels()
 
@@ -517,7 +476,7 @@ class SolyNetGothicTUI(App):
                 self.state.last_latency_ms = self.router.last_latency_ms
                 stream.write(f"[#8C867E]✻ Turn took {self.router.last_latency_ms/1000:.1f}s · {self.router.last_provider}/{self.router.last_model}[/]")
         except Exception as exc:
-            stream.write(f"\n[bold #f43f5e]✗ Agent error:[/] [#fca5a5]{core.rx_escape(str(exc))}[/]")
+            stream.write(f"\n[bold #BE123C]✗ Agent error:[/] [#fca5a5]{core.rx_escape(str(exc))}[/]")
         finally:
             tree = self.query_one("#file-tree", GothicTree)
             tree.reload()
@@ -547,7 +506,7 @@ class SolyNetGothicTUI(App):
                 self.busy_stage = f"streaming · {self.router.last_provider}"
                 await md_stream.write(tok)
         except Exception as exc:
-            stream.write(f"\n[bold #f43f5e]✗ Stream error:[/] [#fca5a5]{core.rx_escape(str(exc))}[/]")
+            stream.write(f"\n[bold #BE123C]✗ Stream error:[/] [#fca5a5]{core.rx_escape(str(exc))}[/]")
         finally:
             await md_stream.stop()
             full = "".join(chunks).strip()
@@ -570,7 +529,7 @@ class SolyNetGothicTUI(App):
             stream.write(f"\n[bold #38bdf8]▸ {event.path.name}[/]")
             stream.write(Markdown(f"```{event.path.suffix.lstrip('.') or 'text'}\n{content}\n```"))
         except Exception as exc:
-            stream.write(f"[bold #f43f5e]┃ Error:[/] {exc}")
+            stream.write(f"[bold #BE123C]┃ Error:[/] {exc}")
 
     @on(CathedralComposer.Submitted)
     def on_prompt_area_submitted(self, event: PromptArea.Submitted) -> None:
@@ -587,7 +546,7 @@ class SolyNetGothicTUI(App):
             self.state.mode = cmd[1:].upper()
             self.state.save_config()
             self.refresh_panels()
-            stream.write(f"[#a78bfa]⛧ Mode set to {self.state.mode}[/]")
+            stream.write(f"[#a78bfa]Mode set to {self.state.mode}[/]")
             return
         if cmd == "/clear":
             self.state.update_memory_atomic(lambda m: m.get("threads", {}).__setitem__(self.state.chat_thread, []))
@@ -640,7 +599,7 @@ class SolyNetGothicTUI(App):
         if cmd == "/chats":
             mem = self.state.read_memory()
             threads = mem.get("threads", {})
-            lines = [f"### ⛧ Chat Threads ({self.state.project_name})"]
+            lines = [f"### Chat Threads ({self.state.project_name})"]
             for k, v in threads.items():
                 mark = "▸ **" + k + "** (active)" if k == self.state.chat_thread else f"· `{k}`"
                 lines.append(f"* {mark} — {len(v)} turns")
@@ -659,7 +618,7 @@ class SolyNetGothicTUI(App):
                 hist = self.state.read_memory().get("threads", {}).get(self.state.chat_thread, [])
                 stream.write(f"[#34d399]✓ Switched to chat thread:[/] [bold #38bdf8]{core.rx_escape(self.state.chat_thread)}[/] ({len(hist)} turns)")
                 for h in hist[-10:]:
-                    stream.write(f"\n[bold #f43f5e]┃[/] [bold #ffffff]{core.rx_escape(h.get('user', ''))}[/]")
+                    stream.write(f"\n[bold #BE123C]┃[/] [bold #ffffff]{core.rx_escape(h.get('user', ''))}[/]")
                     if h.get("result"):
                         stream.write(Markdown(h.get("result", "")))
             return
@@ -670,13 +629,13 @@ class SolyNetGothicTUI(App):
             else:
                 stream.write(f"[bold #a78bfa]▸ History ({self.state.chat_thread} — last {min(len(hist), 15)} of {len(hist)} turns)[/]")
                 for h in hist[-15:]:
-                    stream.write(f"\n[bold #f43f5e]┃[/] [bold #ffffff]{core.rx_escape(h.get('user', ''))}[/]")
+                    stream.write(f"\n[bold #BE123C]┃[/] [bold #ffffff]{core.rx_escape(h.get('user', ''))}[/]")
                     if h.get("result"):
                         stream.write(Markdown(h.get("result", "")))
             return
         if cmd == "/projects":
             projs = [d.name for d in sorted(core.WORKSPACE_ROOT.iterdir()) if d.is_dir()]
-            lines = ["### ⛧ Workspaces"] + [
+            lines = ["### Workspaces"] + [
                 f"* {'▸ **' + n + '** (active)' if n == self.state.project_name else '· `' + n + '`'}"
                 for n in projs
             ]
@@ -711,7 +670,7 @@ class SolyNetGothicTUI(App):
                 out = (proc.stdout or "") + (proc.stderr or "")
                 stream.write(core.rx_escape(out.strip()[:4000]) if out.strip() else f"[#71717a](exit {proc.returncode}, no output)[/]")
             except Exception as e:
-                stream.write(f"[bold #f43f5e]Shell error: {core.rx_escape(str(e))}[/]")
+                stream.write(f"[bold #BE123C]Shell error: {core.rx_escape(str(e))}[/]")
             return
         if cmd == "/cat":
             parts = text.split(maxsplit=1)
@@ -721,7 +680,7 @@ class SolyNetGothicTUI(App):
             cwd = Path(getattr(self.state, "project_dir", core.WORKSPACE_ROOT / self.state.project_name)).resolve()
             fp = (cwd / parts[1].strip()).resolve()
             if not fp.exists() or not fp.is_file() or not str(fp).startswith(str(cwd)):
-                stream.write(f"[bold #f43f5e]File not found in workspace: {core.rx_escape(parts[1].strip())}[/]")
+                stream.write(f"[bold #BE123C]File not found in workspace: {core.rx_escape(parts[1].strip())}[/]")
                 return
             ext = fp.suffix.lstrip(".") or "text"
             content = fp.read_text(encoding="utf-8", errors="replace")[:8000]
@@ -789,7 +748,7 @@ class SolyNetGothicTUI(App):
                 shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".venv", "__pycache__", ".git", ".solynet*", "*.pyc"))
                 stream.write(f"[#34d399]✓ Exported clean project to:[/] [bold #38bdf8]{core.rx_escape(str(dst))}[/]")
             except Exception as e:
-                stream.write(f"[bold #f43f5e]Export failed: {core.rx_escape(str(e))}[/]")
+                stream.write(f"[bold #BE123C]Export failed: {core.rx_escape(str(e))}[/]")
             return
         if cmd == "/ghauth":
             parts = text.split(maxsplit=1)
@@ -809,7 +768,7 @@ class SolyNetGothicTUI(App):
                     core.handle_github_push(self.state, args)
                     stream.write("[#34d399]✓ GitHub push completed.[/]")
                 except Exception as e:
-                    stream.write(f"[bold #f43f5e]GitHub error: {core.rx_escape(str(e))}[/]")
+                    stream.write(f"[bold #BE123C]GitHub error: {core.rx_escape(str(e))}[/]")
             else:
                 vis = "--private" if "private" in args else "--public"
                 try:
@@ -818,7 +777,7 @@ class SolyNetGothicTUI(App):
                     out = (r.stdout or "") + (r.stderr or "")
                     stream.write(core.rx_escape(out.strip()[:2000]) or "[#34d399]✓ GitHub sync finished.[/]")
                 except Exception as e:
-                    stream.write(f"[bold #f43f5e]GitHub push failed (ensure gh CLI is installed): {core.rx_escape(str(e))}[/]")
+                    stream.write(f"[bold #BE123C]GitHub push failed (ensure gh CLI is installed): {core.rx_escape(str(e))}[/]")
             return
         if cmd == "/copy":
             import subprocess
@@ -843,7 +802,7 @@ class SolyNetGothicTUI(App):
             lvl = (arg or "").strip().lower()
             cur = getattr(self.state, "effort", "medium")
             if lvl not in ("low", "medium", "high"):
-                stream.write(f"[bold #c9a84c]Current effort:[/] [bold #f43f5e]{cur.upper()}[/]  [dim](usage: /effort low | medium | high)[/]")
+                stream.write(f"[bold #E4DFD7]Current effort:[/] [bold #BE123C]{cur.upper()}[/]  [dim](usage: /effort low | medium | high)[/]")
                 return
             self.state.effort = lvl
             desc = {
@@ -851,7 +810,7 @@ class SolyNetGothicTUI(App):
                 "medium": "balanced default thinking",
                 "high": "max thinking budget + hidden self-verification pass",
             }[lvl]
-            stream.write(f"[#34d399]✓ Effort set to[/] [bold #f43f5e]{lvl.upper()}[/] [dim]— {desc}[/]")
+            stream.write(f"[#34d399]✓ Effort set to[/] [bold #BE123C]{lvl.upper()}[/] [dim]— {desc}[/]")
             if hasattr(self, "refresh_panels"):
                 self.refresh_panels()
             return
@@ -877,10 +836,10 @@ class SolyNetGothicTUI(App):
                         timeout=12,
                     )
                     ms = int((time.monotonic() - t0) * 1000)
-                    color = "#34d399" if r.status_code == 200 else "#f43f5e"
+                    color = "#34d399" if r.status_code == 200 else "#BE123C"
                     stream.write(f"  [{color}]{'✓' if r.status_code == 200 else '✗'} {prov:<11} HTTP {r.status_code} ({ms}ms)[/]")
                 except Exception as e:
-                    stream.write(f"  [#f43f5e]✗ {prov:<11} {core.rx_escape(type(e).__name__)}[/]")
+                    stream.write(f"  [#BE123C]✗ {prov:<11} {core.rx_escape(type(e).__name__)}[/]")
             return
         if cmd == "/resume":
             self.action_open_resume()
@@ -891,11 +850,11 @@ class SolyNetGothicTUI(App):
         if cmd == "/new":
             self.session_id = self.db.create_session(self.state.project_name)
             stream.show_welcome_rake(self.state.project_name)
-            stream.write(f"[#34d399]✓ Started fresh session[/] [bold #c9a84c]{self.session_id}[/]")
+            stream.write(f"[#34d399]✓ Started fresh session[/] [bold #E4DFD7]{self.session_id}[/]")
             return
         if cmd == "/fork":
             self.session_id = self.db.fork_session(self.session_id, self.state.project_name)
-            stream.write(f"[#a78bfa]⛧ Forked into new session[/] [bold #c9a84c]{self.session_id}[/]")
+            stream.write(f"[#a78bfa]Forked into new session[/] [bold #E4DFD7]{self.session_id}[/]")
             return
         if cmd == "/rename":
             parts = text.split(maxsplit=1)
@@ -908,7 +867,7 @@ class SolyNetGothicTUI(App):
         if cmd == "/permissions":
             parts = text.split()
             if len(parts) == 1:
-                stream.write(f"[bold #c9a84c]Permissions:[/] sandbox=[#38bdf8]{self.sandbox_mode}[/] · approval=[#a78bfa]{self.approval_policy}[/]\n[dim]Usage: /permissions <read-only|workspace-write|danger-full-access> [untrusted|on-request|never][/]")
+                stream.write(f"[bold #E4DFD7]Permissions:[/] sandbox=[#38bdf8]{self.sandbox_mode}[/] · approval=[#a78bfa]{self.approval_policy}[/]\n[dim]Usage: /permissions <read-only|workspace-write|danger-full-access> [untrusted|on-request|never][/]")
                 return
             if parts[1] in ("read-only", "workspace-write", "danger-full-access"):
                 self.sandbox_mode = parts[1]
@@ -931,7 +890,7 @@ class SolyNetGothicTUI(App):
             return
         if cmd == "/repomap":
             rm = build_repo_map(self.state.project_dir, budget_tokens=1024)
-            stream.write(Markdown(f"### ⸸ Repository Map (1,024-token PageRank)\n```text\n{rm or '(no code files found)'}\n```"))
+            stream.write(Markdown(f"### Repository Map (1,024-token PageRank)\n```text\n{rm or '(no code files found)'}\n```"))
             return
         if cmd == "/compact":
             self.is_busy = True
@@ -944,7 +903,7 @@ class SolyNetGothicTUI(App):
             color = "#34d399" if d["ok"] else "#fbbf24"
             profs = ", ".join(d["existing_profiles"]) or "none"
             msg = (
-                f"[bold {color}]⛧ SolyNet Sandbox Doctor[/]\n"
+                f"[bold {color}]SolyNet Sandbox Doctor[/]\n"
                 f"  bwrap binary      : {d['bwrap'] or 'MISSING'}\n"
                 f"  userns restricted : {d['userns_restricted']}\n"
                 f"  existing profiles : {profs}\n"
@@ -952,7 +911,7 @@ class SolyNetGothicTUI(App):
             )
             if not d["ok"]:
                 if d["existing_profiles"]:
-                    msg += "\n[bold #f43f5e]⚠ Existing /usr/bin/bwrap AppArmor profile detected — avoid creating a duplicate profile (causes attachment collision).[/]"
+                    msg += "\n[bold #BE123C]⚠ Existing /usr/bin/bwrap AppArmor profile detected — avoid creating a duplicate profile (causes attachment collision).[/]"
                 else:
                     msg += "\n[#94a3b8]Fix on Pop!_OS / Ubuntu 24.04: add /etc/apparmor.d/bwrap with `abi <abi/4.0>,` and `profile bwrap /usr/bin/bwrap flags=(unconfined) { userns, }` then `sudo apparmor_parser -r /etc/apparmor.d/bwrap`.[/]"
             stream.write(msg)
@@ -962,7 +921,7 @@ class SolyNetGothicTUI(App):
             if not items:
                 stream.write("[#94a3b8]No saved project memories yet.[/]")
             else:
-                lines = [f"[bold #c9a84c]⛧ Project Memories ({len(items)})[/]"]
+                lines = [f"[bold #E4DFD7]Project Memories ({len(items)})[/]"]
                 for m in items:
                     lines.append(f"  [{m['id']}] [#38bdf8]{m['kind']}[/] ({m['confirmation_state']}) — [bold]{core.rx_escape(m['title'])}[/]")
                 stream.write("\n".join(lines))
@@ -973,7 +932,7 @@ class SolyNetGothicTUI(App):
             if not sk:
                 stream.write("[#94a3b8]No SKILL.md files found in ~/.solynet/skills or .solynet/skills.[/]")
             else:
-                lines = [f"[bold #c9a84c]⛧ Available Skills ({len(sk)})[/]"] + [f"  • [bold]{s.name}[/]: {core.rx_escape(s.description)}" for s in sk.values()]
+                lines = [f"[bold #E4DFD7]Available Skills ({len(sk)})[/]"] + [f"  • [bold]{s.name}[/]: {core.rx_escape(s.description)}" for s in sk.values()]
                 stream.write("\n".join(lines))
             return
         if cmd == "/raw":
@@ -986,7 +945,7 @@ class SolyNetGothicTUI(App):
             return
         if cmd == "/help":
             stream.write(Markdown(
-                "### ⛧ SolyNet Commands & Shortcuts\n"
+                "### SolyNet Commands & Shortcuts\n"
                 "* `/auto` · `/search` · `/plan` · `/coder` — Switch mode (or `Ctrl+O`)\n"
                 "* `/chats` · `/chat <name>` · `/history` — List, resume, or view past chats\n"
                 "* `/projects` · `/project <name>` — List or switch workspaces\n"
@@ -1072,7 +1031,7 @@ class SolyNetGothicTUI(App):
         self.is_busy = False
         self.busy_stage = ""
         if err_msg:
-            stream.write(f"\n[bold #f43f5e]✗ Error:[/] [#fca5a5]{core.rx_escape(err_msg)}[/]")
+            stream.write(f"\n[bold #BE123C]✗ Error:[/] [#fca5a5]{core.rx_escape(err_msg)}[/]")
         if changed_files:
             stream.write("\n[bold #34d399]✦ Files Created / Modified:[/]")
             for rel in changed_files:

@@ -12,14 +12,14 @@ class KeyManagerModal(ModalScreen[str]):
     BINDINGS = [Binding("escape", "cancel", "Close"), Binding("ctrl+s", "save_keys", "Save")]
     CSS = """
     KeyManagerModal { align: center middle; background: rgba(0, 0, 0, 0.78); }
-    #key-box { width: 74; height: 85%; max-height: 32; background: #101016; border: round #5C1924; padding: 1 2; }
-    #key-title { color: #C8A253; text-style: bold; }
+    #key-box { width: 74; height: 85%; max-height: 32; background: #0E0E13; border: solid #24242D; padding: 1 2; }
+    #key-title { color: #E4DFD7; text-style: bold; }
     #key-sub { color: #71717a; padding-bottom: 1; }
     #key-list { height: 1fr; }
     .key-row { height: 3; align: left middle; }
     .key-lbl { width: 16; color: #cbd5e1; padding-top: 1; }
-    .key-inp { width: 1fr; background: #050507; color: #f4f4f5; border: solid #27272a; }
-    .key-inp:focus { border: solid #38bdf8; }
+    .key-inp { width: 1fr; background: #14141B; color: #f4f4f5; border: solid #24242D; }
+    .key-inp:focus { border: solid #881337; }
     #key-btns { height: 3; margin-top: 1; align: right middle; }
     Button { margin-left: 1; }
     """
@@ -31,7 +31,7 @@ class KeyManagerModal(ModalScreen[str]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="key-box"):
-            yield Label("⛧ Free API Keys (6 Providers)", id="key-title")
+            yield Label("Free API Keys (6 Providers)", id="key-title")
             yield Label("Click any field to paste · Ctrl+S or Save & Exit to save · Esc to cancel.", id="key-sub")
             rows = [
                 ("NVIDIA NIM", "nvidia", self.state.api_key or "", "nvapi-...", True),
